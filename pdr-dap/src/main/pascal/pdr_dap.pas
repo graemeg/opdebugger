@@ -27,6 +27,13 @@ uses
   Classes, SysUtils, SyncObjs, BaseUnix,
   dap_wire, dap_backend, dap_session, dap_engine_backend;
 
+{$IFDEF LINUX}
+const
+  { FPC 3.2.2 declares FD_CLOEXEC in BaseUnix only for the BSDs and macOS;
+    the value is the same on Linux }
+  FD_CLOEXEC = 1;
+{$ENDIF}
+
 type
   TServer = class
   private
