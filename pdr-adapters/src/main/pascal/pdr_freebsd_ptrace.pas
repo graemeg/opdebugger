@@ -127,9 +127,6 @@ const
   KERN_PROC       = 14;
   KERN_PROC_VMMAP = 32;
 
-  { PATH_MAX on FreeBSD; kve_path is the final field of kinfo_vmentry }
-  FBSD_PATH_MAX = 1024;
-
   INT3_OPCODE = $CC;
 
   { Signal numbers (FreeBSD — same as POSIX) }
@@ -1544,14 +1541,17 @@ end;
   returns a packed array of kinfo_vmentry records; each record's actual
   length is its leading kve_structsize field.  We use only the fields whose
   offsets have been stable since FreeBSD 10 (kve_start at +8, kve_offset at
-  +24) and locate kve_path relative to the record END (it is the final
-  char[PATH_MAX] field), which is robust against middle-field additions.
+  +24, and kve_path at +136: KINFO_VMENTRY_SIZE is 1160 = 136 + PATH_MAX).
+  The kernel packs each record, cutting kve_path to the path's own length
+  and kve_structsize with it, so kve_path cannot be found from the record's
+  end.
   The load base is the lowest mapping of the binary with file offset 0. }
 
 function TFreeBSDPtraceAdapter.GetLoadBase(const BinaryPath: String): QWord;
 const
   KVE_START_OFS = 8;
   KVE_OFFSET_OFS = 24;
+  KVE_PATH_OFS = 136;
 var
   Mib: array[0..3] of LongInt;
   Buf: array of Byte;
@@ -1590,12 +1590,11 @@ begin
         StructSize := PLongInt(@Buf[P])^;
         if (StructSize <= 0) or (P + PtrUInt(StructSize) > Len) then
           Break;
-        if StructSize > FBSD_PATH_MAX then
+        if StructSize > KVE_PATH_OFS then
         begin
           KStart := PQWord(@Buf[P + KVE_START_OFS])^;
           KOffset := PQWord(@Buf[P + KVE_OFFSET_OFS])^;
-          { kve_path is the final char[PATH_MAX] field of the record }
-          EntryPath := PChar(@Buf[P + PtrUInt(StructSize) - FBSD_PATH_MAX]);
+          EntryPath := PChar(@Buf[P + KVE_PATH_OFS]);
           if (KOffset = 0) and (EntryPath <> '') and
              (ExtractFileName(EntryPath) = BinaryBaseName) then
           begin
