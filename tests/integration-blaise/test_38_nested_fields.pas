@@ -54,6 +54,6 @@ begin
 
   Sentinel := 1;        { break here }
 
-  Obj.Inner.Free;
+  Obj.Inner.Free();
   Obj.Free();
 end.
