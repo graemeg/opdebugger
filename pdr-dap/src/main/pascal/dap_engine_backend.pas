@@ -73,7 +73,7 @@ type
 
 implementation
 
-{$IFDEF DARWIN}
+{$IF DEFINED(DARWIN) OR DEFINED(FREEBSD)}
 const
   PT_KILL = 8;
 
@@ -312,9 +312,10 @@ procedure TEngineBackend.Terminate;
 begin
   if (FController <> nil) and (FController.PID > 0) and (FEngine.State <> dsTerminated) then
   begin
-    { On macOS a tracee stopped under ptrace does not act on SIGKILL until
-      it is continued, so the wait below would block: PT_KILL ends it. }
-    {$IFDEF DARWIN}
+    { On macOS and FreeBSD a tracee stopped under ptrace does not act on
+      SIGKILL until it is continued, so the wait below would block: PT_KILL
+      ends it. }
+    {$IF DEFINED(DARWIN) OR DEFINED(FREEBSD)}
     ptrace(PT_KILL, FController.PID, nil, 0);
     {$ENDIF}
     FpKill(FController.PID, SIGKILL);
