@@ -632,6 +632,7 @@ end;
 
 function TFreeBSDPtraceAdapter.Step: Boolean;
 var
+  Regs: TRegisters;
   Status: cInt;
   WaitResult: TPid;
   Sig: Integer;
@@ -675,6 +676,19 @@ begin
       if Sig = SIGTRAP then
       begin
         if gVerbose then WriteLn(StdErr, '[INFO] Step complete');
+        { The program now stops here: locals, evaluation and the next step
+          anchor on this address, not on the breakpoint hit before the step. }
+        if GetRegisters(Regs) then
+        begin
+          {$IFDEF CPUX86_64}
+          FLastBreakpointAddr := Regs.RIP;
+          FLastBreakpointRBP := Regs.RBP;
+          {$ENDIF}
+          {$IFDEF CPUI386}
+          FLastBreakpointAddr := Regs.EIP;
+          FLastBreakpointRBP := Regs.EBP;
+          {$ENDIF}
+        end;
         Result := True;
         Exit;
       end

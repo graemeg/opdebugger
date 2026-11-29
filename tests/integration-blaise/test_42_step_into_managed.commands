@@ -1,0 +1,9 @@
+run
+break test_42_step_into_managed.pas:22
+continue
+step
+step
+print Msg
+next
+step
+quit

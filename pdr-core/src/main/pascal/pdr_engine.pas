@@ -47,6 +47,9 @@ type
   end;
 
   { Debugger Engine - implements ICommandHandler }
+  { How a run to a call's return ended. }
+  TRunToReturnResult = (rrArrived, rrStoppedElsewhere, rrTerminated, rrFailed);
+
   TDebuggerEngine = class(TInterfacedObject, ICommandHandler)
   private
     FState: TDebuggerState;
@@ -79,6 +82,14 @@ type
     procedure BuildFrameCache;
     function MakeStackFrame(AIndex: Integer; AAddress: QWord): TStackFrame;
     procedure ResetSelectedFrame;
+    { The step just taken (ABefore -> AAfter) called into new code: its
+      return address and the stack pointer once it has returned. }
+    function IsCallInto(const ABefore, AAfter: TRegisters;
+      out AReturnAddr, AReturnSP: QWord): Boolean;
+    { Run until the call returns to AReturnAddr with the stack at AReturnSP. }
+    function RunToReturn(AReturnAddr, AReturnSP: QWord): TRunToReturnResult;
+    { Print where a step stopped. }
+    procedure ReportStepStop;
     procedure ApplyFrameOverrides;
     function EvaluateConditionExpr(const Expr: String): Boolean;
   public
@@ -784,6 +795,9 @@ var
   MaxSteps: Integer;
   MainFunc: TFunctionInfo;
   TempBp: TBreakpointHandle;
+  CurrentFunc: TFunctionInfo;
+  Before, After: TRegisters;
+  ReturnAddr, ReturnSP: QWord;
 begin
   Result := False;
   FLastException.IsValid := False;
@@ -896,9 +910,19 @@ begin
   if gVerbose then
     WriteLn(StdErr, '[INFO] StepInto from: ', StartLine.FileName, ':', StartLine.LineNumber);
 
-  // Single-step instructions until the source line changes.
-  // A change means we either entered a called function or advanced to the next line.
+  { Single-step until execution reaches the start of a different source
+    line.  Calls into code without debug information (runtime helpers such
+    as string reference counting, or WriteLn) are run to their return
+    rather than stepped through instruction by instruction.  Landing in the
+    middle of a line (after returning from the callee into the caller)
+    keeps stepping to the next line's start, as a source-level debugger
+    should. }
   MaxSteps := 10000;
+  if not FProcessController.GetRegisters(Before) then
+  begin
+    WriteLn(StdErr, '[ERROR] Failed to read registers');
+    Exit;
+  end;
   repeat
     if not FProcessController.Step then
     begin
@@ -915,23 +939,188 @@ begin
       Exit(True);
     end;
 
-    // Check whether the source line has changed
-    if FDebugInfoReader.FindLineByAddress(CurrentAddr, CurrentLine) then
+    if not FProcessController.GetRegisters(After) then
     begin
-      if (CurrentLine.LineNumber <> StartLine.LineNumber) or
-         (CurrentLine.FileName <> StartLine.FileName) then
+      WriteLn(StdErr, '[ERROR] Failed to read registers');
+      Exit;
+    end;
+
+    if not FDebugInfoReader.FindFunctionByAddress(CurrentAddr, CurrentFunc) then
+    begin
+      { No debug information here. }
+      if IsCallInto(Before, After, ReturnAddr, ReturnSP) then
       begin
-        WriteLn('[INFO] Stepped to line: ', CurrentLine.FileName, ':', CurrentLine.LineNumber);
-        Result := True;
-        Exit;
+        if gVerbose then
+          WriteLn(StdErr, '[INFO] StepInto: stepping over call without debug info at 0x',
+                  IntToHex(CurrentAddr, 1));
+        case RunToReturn(ReturnAddr, ReturnSP) of
+          rrArrived: ;
+          rrStoppedElsewhere:
+          begin
+            ReportStepStop;
+            Exit(True);
+          end;
+          rrTerminated:
+          begin
+            WriteLn(StdErr, '[INFO] Process terminated during step');
+            FState := dsTerminated;
+            Exit(True);
+          end;
+        else
+          Exit;
+        end;
+        CurrentAddr := ReturnAddr;
+        if not FProcessController.GetRegisters(After) then
+          Exit;
+      end
+      else
+      begin
+        { Left user code by a return or a jump (the program's main
+          returning into the C runtime): there is no further source line
+          to reach, so let the program run on. }
+        if gVerbose then
+          WriteLn(StdErr, '[INFO] StepInto: left code with debug info; continuing');
+        if not FProcessController.Continue then
+        begin
+          WriteLn(StdErr, '[ERROR] Failed to continue');
+          Exit;
+        end;
+        if FProcessController.GetCurrentAddress = 0 then
+        begin
+          WriteLn(StdErr, '[INFO] Process terminated during step');
+          FState := dsTerminated;
+          Exit(True);
+        end;
+        ReportStepStop;
+        Exit(True);
       end;
     end;
 
+    // Stop at the first instruction of a different source line
+    if FDebugInfoReader.FindLineByAddress(CurrentAddr, CurrentLine) and
+       (CurrentLine.Address = CurrentAddr) and
+       ((CurrentLine.LineNumber <> StartLine.LineNumber) or
+        (CurrentLine.FileName <> StartLine.FileName)) then
+    begin
+      WriteLn('[INFO] Stepped to line: ', CurrentLine.FileName, ':', CurrentLine.LineNumber);
+      Result := True;
+      Exit;
+    end;
+
+    Before := After;
     Dec(MaxSteps);
   until MaxSteps <= 0;
 
   WriteLn(StdErr, '[WARN] StepInto: reached instruction limit without a source-line change');
   Result := True;
+end;
+
+function TDebuggerEngine.IsCallInto(const ABefore, AAfter: TRegisters;
+  out AReturnAddr, AReturnSP: QWord): Boolean;
+{$IFDEF CPUX86_64}
+var
+  Ret: QWord;
+{$ENDIF}
+{$IFDEF CPUI386}
+var
+  Ret: Cardinal;
+{$ENDIF}
+begin
+  Result := False;
+  AReturnAddr := 0;
+  AReturnSP := 0;
+  {$IFDEF CPUAARCH64}
+  { bl/blr put the address after the call in LR; a ret or a branch leaves
+    PC there (ret) or LR untouched. }
+  if (AAfter.X[30] = ABefore.PC + 4) and (AAfter.PC <> ABefore.PC + 4) then
+  begin
+    AReturnAddr := AAfter.X[30];
+    AReturnSP := AAfter.SP;
+    Result := True;
+  end;
+  {$ENDIF}
+  {$IFDEF CPUX86_64}
+  { A call pushes the return address, just past the call instruction. }
+  if (AAfter.RSP = ABefore.RSP - 8) and
+     FProcessController.ReadMemory(AAfter.RSP, 8, Ret) and
+     (Ret > ABefore.RIP) and (Ret <= ABefore.RIP + 15) then
+  begin
+    AReturnAddr := Ret;
+    AReturnSP := AAfter.RSP + 8;
+    Result := True;
+  end;
+  {$ENDIF}
+  {$IFDEF CPUI386}
+  if (AAfter.ESP = ABefore.ESP - 4) and
+     FProcessController.ReadMemory(AAfter.ESP, 4, Ret) and
+     (Ret > ABefore.EIP) and (Ret <= ABefore.EIP + 15) then
+  begin
+    AReturnAddr := Ret;
+    AReturnSP := AAfter.ESP + 4;
+    Result := True;
+  end;
+  {$ENDIF}
+end;
+
+function TDebuggerEngine.RunToReturn(AReturnAddr, AReturnSP: QWord): TRunToReturnResult;
+var
+  Handle: TBreakpointHandle;
+  Owned: Boolean;
+  Regs: TRegisters;
+  StopAddr, SP: QWord;
+begin
+  Result := rrFailed;
+  { A breakpoint the user already has there stays theirs. }
+  Owned := FindBreakpointByAddress(AReturnAddr) < 0;
+  if not Owned then
+    Owned := not FBreakpoints[FindBreakpointByAddress(AReturnAddr)].Active;
+  Handle := SetBreakpoint('0x' + IntToHex(AReturnAddr, 1));
+  if Handle = -1 then
+  begin
+    WriteLn(StdErr, '[ERROR] Failed to set breakpoint at return address');
+    Exit;
+  end;
+  try
+    repeat
+      if not FProcessController.Continue then
+      begin
+        WriteLn(StdErr, '[ERROR] Failed to continue');
+        Exit;
+      end;
+      if FProcessController.GetCurrentAddress = 0 then
+        Exit(rrTerminated);
+      StopAddr := FProcessController.GetLastBreakpointAddress;
+      if StopAddr = 0 then
+        StopAddr := FProcessController.GetCurrentAddress;
+      if StopAddr <> AReturnAddr then
+        Exit(rrStoppedElsewhere);
+      if not FProcessController.GetRegisters(Regs) then
+        Exit;
+      {$IFDEF CPUAARCH64} SP := Regs.SP; {$ENDIF}
+      {$IFDEF CPUX86_64} SP := Regs.RSP; {$ENDIF}
+      {$IFDEF CPUI386} SP := Regs.ESP; {$ENDIF}
+      { A deeper (recursive) activation reached the same address: the call
+        has not returned yet. }
+    until SP >= AReturnSP;
+    Result := rrArrived;
+  finally
+    if Owned and (FState = dsPaused) then
+      RemoveBreakpoint(Handle);
+  end;
+end;
+
+procedure TDebuggerEngine.ReportStepStop;
+var
+  Addr: QWord;
+  Line: TLineInfo;
+begin
+  Addr := FProcessController.GetLastBreakpointAddress;
+  if Addr = 0 then
+    Addr := FProcessController.GetCurrentAddress;
+  if FDebugInfoReader.FindLineByAddress(Addr, Line) then
+    WriteLn('[INFO] Stepped to line: ', Line.FileName, ':', Line.LineNumber)
+  else
+    WriteLn('[INFO] Stopped at: 0x', IntToHex(Addr, 1));
 end;
 
 function TDebuggerEngine.StepOver: Boolean;
