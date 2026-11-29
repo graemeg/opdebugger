@@ -230,6 +230,7 @@ type
     LocationData: LongInt;   // For stack-based: RBP offset
     CompanionData: LongInt;  // Open-array (LocationExpr=5): companion _high slot RBP offset
     CompanionAddr: QWord;    // Open-array: resolved absolute address of the _high slot
+    IsParameter: Boolean;    // A routine's parameter (a local of its scope otherwise)
   end;
 
   { Variable value (evaluated) }
@@ -239,6 +240,7 @@ type
     Value: String;       // Formatted display value
     Address: QWord;
     IsValid: Boolean;
+    IsParameter: Boolean; // A routine's parameter, not one of its other locals
   end;
 
   { Constant information (compile-time value, no runtime address) }

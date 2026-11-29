@@ -55,6 +55,7 @@ type
     LocationData: LongInt;  // RBP offset (signed)
     CompanionData: LongInt; // Open-array (LocationExpr=5): companion _high slot offset
     DeclIndex: Word;        // Declaration order in parent scope
+    IsParameter: Boolean;   // Named by a recParameter of the same scope
   end;
   PLocalVariableInfo = ^TLocalVariableInfo;
   TLocalVariableArray = array of TLocalVariableInfo;
@@ -102,6 +103,7 @@ type
     FLineInfo: TFPList;             // List of TLineInfo records
     FFunctionScopes: TFPList;       // List of TFunctionScope records
     FLocalVariables: TFPHashList;   // ScopeID -> TList of TLocalVariableInfo
+    FParameterKeys: TStringList;    // 'ScopeID:name' of each routine parameter (while loading)
     FConstants: TFPHashList;         // Constant name -> TConstantInfo
     FUnwindInfos: TFPList;           // List of PUnwindInfoEntry (sorted by LowPC)
     { RTL-helper address table, indexed by Ord(TRuntimeHelperKind).  A small
@@ -278,6 +280,7 @@ begin
   FLineInfo := TFPList.Create;
   FFunctionScopes := TFPList.Create;
   FLocalVariables := TFPHashList.Create;
+  FParameterKeys := TStringList.Create;
   FConstants := TFPHashList.Create;
   FUnwindInfos := TFPList.Create;
   SetLength(FCollisionRemap, 0);
@@ -299,6 +302,7 @@ begin
   FLineInfo.Free;
   FFunctionScopes.Free;
   FLocalVariables.Free;
+  FParameterKeys.Free;
   inherited Destroy;
 end;
 
@@ -628,6 +632,7 @@ var
   ScopeBase, MaxScopeID: Cardinal;
   BlockLinked: Boolean;
   ParentID: Cardinal;
+  LastScopeID: Cardinal;
 
   { A block's ScopeIDs restart (each unit's emitter numbers its own), so
     each block's are offset past the previous blocks'. }
@@ -644,6 +649,8 @@ begin
   Result := False;
   ScopeBase := 0;
   MaxScopeID := 0;
+  LastScopeID := 0;
+  FParameterKeys.Clear;
 
   // Clear any previously loaded data
   ClearCache;
@@ -960,6 +967,8 @@ begin
             PLocal^.LocationData := LocationData;
             PLocal^.CompanionData := CompanionData;
             PLocal^.DeclIndex := DefLocalVar.DeclIndex;
+            PLocal^.IsParameter :=
+              FParameterKeys.IndexOf(IntToStr(DefLocalVar.ScopeID) + ':' + LowerCase(VarName)) >= 0;
 
             LocalList.Add(PLocal);
           end;
@@ -983,6 +992,7 @@ begin
             PScope^.HighPC := DefFunctionScope.HighPC;
             PScope^.Name := TFPCDemangler.DemangleGenericName(FunctionName);
             PScope^.DeclIndex := DefFunctionScope.DeclIndex;
+            LastScopeID := PScope^.ScopeID;
 
             FFunctionScopes.Add(PScope);
           end;
@@ -1161,8 +1171,15 @@ begin
 
       recParameter:
         begin
-          { Parameters are informational - skip for now }
-          if not FReader.ReadParameter(DefParameter, VarName) then
+          { A routine's parameters follow its recFunctionScope and precede
+            its recLocalVar records (which locate them): remember which of
+            the scope's locals are parameters. }
+          if FReader.ReadParameter(DefParameter, VarName) then
+          begin
+            if LastScopeID <> 0 then
+              FParameterKeys.Add(IntToStr(LastScopeID) + ':' + LowerCase(VarName));
+          end
+          else
             FReader.SkipRecord(RecHeader);
         end;
 
@@ -1788,6 +1805,7 @@ begin
     Result[I].LocationExpr := Locals[I].LocationExpr;
     Result[I].LocationData := Locals[I].LocationData;
     Result[I].CompanionData := Locals[I].CompanionData;
+    Result[I].IsParameter := Locals[I].IsParameter;
 
     if gVerbose then
     begin

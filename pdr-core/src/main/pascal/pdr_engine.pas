@@ -2360,6 +2360,7 @@ begin
         Result[I].IsValid := False;
       end;
     end;
+    Result[I].IsParameter := Locals[I].IsParameter;
   end;
 end;
 

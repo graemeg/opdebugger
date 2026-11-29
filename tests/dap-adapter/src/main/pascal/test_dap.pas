@@ -178,11 +178,17 @@ end;
 function TFakeBackend.Locals(AFrame: Integer): TVariableValueArray;
 begin
   Log.Add('locals ' + IntToStr(AFrame));
-  SetLength(Result, 1);
-  Result[0].Name := 'N';
+  SetLength(Result, 2);
+  Result[0].Name := 'A';
   Result[0].TypeName := 'Int32';
-  Result[0].Value := '42';
+  Result[0].Value := '5';
   Result[0].IsValid := True;
+  Result[0].IsParameter := True;
+  Result[1].Name := 'N';
+  Result[1].TypeName := 'Int32';
+  Result[1].Value := '42';
+  Result[1].IsValid := True;
+  Result[1].IsParameter := False;
 end;
 
 function TFakeBackend.Globals: TVariableValueArray;
@@ -467,17 +473,29 @@ begin
   Check(TJSONObject(L[1]).Find('source') = nil, 'no source without line info');
   S.Handle(Req('scopes', '{"frameId": 1}'));
   M := C.Find('response', 'scopes');
-  Check(TJSONObject(M.Objects['body'].Arrays['scopes'][0]).Integers['variablesReference'] = 2,
+  L := M.Objects['body'].Arrays['scopes'];
+  CheckEquals('Arguments', TJSONObject(L[0]).Strings['name'], 'arguments scope');
+  CheckEquals('arguments', TJSONObject(L[0]).Strings['presentationHint'],
+    'arguments presentation hint');
+  CheckEquals('Locals', TJSONObject(L[1]).Strings['name'], 'locals scope');
+  Check(TJSONObject(L[1]).Integers['variablesReference'] = 2,
     'frame 1 locals reference');
-  CheckEquals('Globals', TJSONObject(M.Objects['body'].Arrays['scopes'][1]).Strings['name'], 'globals scope');
+  CheckEquals('Globals', TJSONObject(L[2]).Strings['name'], 'globals scope');
   S.Handle(Req('variables', Format('{"variablesReference": %d}',
-    [TJSONObject(M.Objects['body'].Arrays['scopes'][1]).Integers['variablesReference']])));
+    [TJSONObject(L[0]).Integers['variablesReference']])));
+  CheckEquals('locals 1', B.Log[B.Log.Count - 1], 'arguments of frame 1');
+  M := C.Find('response', 'variables');
+  Check(M.Objects['body'].Arrays['variables'].Count = 1, 'only the parameter');
+  CheckEquals('A', TJSONObject(M.Objects['body'].Arrays['variables'][0]).Strings['name'], 'a parameter');
+  S.Handle(Req('variables', Format('{"variablesReference": %d}',
+    [TJSONObject(L[2]).Integers['variablesReference']])));
   CheckEquals('globals', B.Log[B.Log.Count - 1], 'globals asked for');
   M := C.Find('response', 'variables');
   CheckEquals('Total', TJSONObject(M.Objects['body'].Arrays['variables'][0]).Strings['name'], 'a global');
   S.Handle(Req('variables', '{"variablesReference": 2}'));
   CheckEquals('locals 1', B.Log[B.Log.Count - 1], 'locals of frame 1');
   M := C.Find('response', 'variables');
+  Check(M.Objects['body'].Arrays['variables'].Count = 1, 'the locals without the parameter');
   F := TJSONObject(M.Objects['body'].Arrays['variables'][0]);
   CheckEquals('N', F.Strings['name'], 'variable name');
   CheckEquals('42', F.Strings['value'], 'variable value');

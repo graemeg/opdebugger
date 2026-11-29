@@ -32,3 +32,10 @@ LOOP_SOURCE="$SCRIPT_DIR/programs/dap_loop.pas"
     --backend native --debug-opdf --unit-path "$STDLIB_UNITS" > "$WORK/compile-loop.log" 2>&1 \
     || { cat "$WORK/compile-loop.log"; exit 1; }
 python3 -I "$SCRIPT_DIR/dap_pause_test.py" "$ADAPTER" "$WORK/dap_loop"
+
+# A routine's parameters in an "Arguments" scope, apart from its locals.
+SCOPES_SOURCE="$PROJECT_ROOT/tests/integration-blaise/test_42_step_into_managed.pas"
+"$BLAISE" --source "$SCOPES_SOURCE" --output "$WORK/test_42_step_into_managed" \
+    --backend native --debug-opdf --unit-path "$STDLIB_UNITS" > "$WORK/compile-scopes.log" 2>&1 \
+    || { cat "$WORK/compile-scopes.log"; exit 1; }
+python3 -I "$SCRIPT_DIR/dap_scopes_test.py" "$ADAPTER" "$WORK/test_42_step_into_managed" "$SCOPES_SOURCE"

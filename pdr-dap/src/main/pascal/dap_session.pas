@@ -7,8 +7,9 @@
 
   Turns DAP requests into IDebugBackend calls and answers with responses
   and events.  One thread ("main", id 1); a frame's id is its index; the
-  Locals scope of frame N has variablesReference N + 1, and the Globals
-  scope GlobalsReference.
+  Locals scope of frame N has variablesReference N + 1, its Arguments scope
+  (its parameters, apart from its other locals) ArgumentsReference + N,
+  and the Globals scope GlobalsReference.
 
   Launch flow: initialize, launch (the program starts paused at its entry
   point), "initialized" event, setBreakpoints..., configurationDone (the
@@ -75,6 +76,7 @@ implementation
 
 const
   GlobalsReference = 1000000;
+  ArgumentsReference = 2000000;
 
 function Args(R: TJSONObject): TJSONObject;
 var
@@ -409,12 +411,18 @@ var
   S, B: TJSONObject;
   L: TJSONArray;
 begin
+  L := TJSONArray.Create;
+  S := TJSONObject.Create;
+  S.Add('name', 'Arguments');
+  S.Add('presentationHint', 'arguments');
+  S.Add('variablesReference', ArgumentsReference + Int(Args(R), 'frameId', 0));
+  S.Add('expensive', False);
+  L.Add(S);
   S := TJSONObject.Create;
   S.Add('name', 'Locals');
   S.Add('presentationHint', 'locals');
   S.Add('variablesReference', Int(Args(R), 'frameId', 0) + 1);
   S.Add('expensive', False);
-  L := TJSONArray.Create;
   L.Add(S);
   S := TJSONObject.Create;
   S.Add('name', 'Globals');
@@ -429,6 +437,7 @@ end;
 procedure TDapSession.DoVariables(R: TJSONObject);
 var
   Ref, I: Integer;
+  Arguments: Boolean;
   Vars: TVariableValueArray;
   L: TJSONArray;
   V, B: TJSONObject;
@@ -437,21 +446,29 @@ begin
   L := TJSONArray.Create;
   if Ref > 0 then
   begin
+    { A frame's parameters (Arguments) and its other locals (Locals) are
+      one list from the engine, split by IsParameter. }
+    Arguments := Ref >= ArgumentsReference;
     if Ref = GlobalsReference then
       Vars := FBackend.Globals
+    else if Arguments then
+      Vars := FBackend.Locals(Ref - ArgumentsReference)
     else
       Vars := FBackend.Locals(Ref - 1);
     for I := 0 to High(Vars) do
     begin
-      V := TJSONObject.Create;
-      V.Add('name', Vars[I].Name);
-      if Vars[I].IsValid then
-        V.Add('value', Vars[I].Value)
-      else
-        V.Add('value', '<unavailable>');
-      V.Add('type', Vars[I].TypeName);
-      V.Add('variablesReference', 0);
-      L.Add(V);
+      if (Ref = GlobalsReference) or (Vars[I].IsParameter = Arguments) then
+      begin
+        V := TJSONObject.Create;
+        V.Add('name', Vars[I].Name);
+        if Vars[I].IsValid then
+          V.Add('value', Vars[I].Value)
+        else
+          V.Add('value', '<unavailable>');
+        V.Add('type', Vars[I].TypeName);
+        V.Add('variablesReference', 0);
+        L.Add(V);
+      end;
     end;
   end;
   B := TJSONObject.Create;
