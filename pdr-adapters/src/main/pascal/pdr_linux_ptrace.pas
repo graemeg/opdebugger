@@ -55,6 +55,13 @@ type
     function FindBreakpoint(Address: QWord): Integer;
     function GetOriginalData(Address: QWord): cLong;
     function HandleBreakpointHit: Boolean;
+    { Resuming from a breakpoint: when the program counter is on an active
+      breakpoint, run the instruction under it (restore, single-step,
+      re-insert).  Stepped says whether it did; Status is the wait status of
+      that step.  A stop is reported AT the breakpoint, with the instruction
+      not yet run, and stepped over only here, when the program resumes --
+      as the macOS adapter does. }
+    function StepOverBreakpointAtPC(out Stepped: Boolean; out Status: cInt): Boolean;
 
     { Debug register helpers }
     function ReadDebugRegister(RegIndex: Integer): QWord;
@@ -436,6 +443,8 @@ var
   WatchSlot: Integer;
   Sig: Integer;
   SignalToDeliver: Pointer;
+  Stepped: Boolean;
+  BpIdx: Integer;
 begin
   Result := False;
   FLastFiredWatchpoint := -1;
@@ -456,7 +465,72 @@ begin
     FPendingSignal := 0;
   end
   else
+  begin
     SignalToDeliver := nil;
+
+    { Resuming from a breakpoint: run the instruction under it first }
+    if not StepOverBreakpointAtPC(Stepped, Status) then
+      Exit;
+    if Stepped then
+    begin
+      if WIFEXITED(Status) then
+      begin
+        WriteLn(StdErr, '[INFO] Process exited with code ', WEXITSTATUS(Status));
+        FAttached := False;
+        FPID := -1;
+        FPendingSignal := 0;
+        Exit(True);
+      end;
+      if WIFSIGNALED(Status) then
+      begin
+        WriteLn(StdErr, '[INFO] Process terminated by signal ',
+                SignalName(WTERMSIG(Status)), ' (', WTERMSIG(Status), ')');
+        FAttached := False;
+        FPID := -1;
+        FPendingSignal := 0;
+        Exit(True);
+      end;
+      Sig := WSTOPSIG(Status);
+      if Sig = SIGSTOP then
+      begin
+        WriteLn(StdErr, '[INFO] Interrupted');
+        Exit(True);
+      end
+      else if Sig <> SIGTRAP then
+      begin
+        if IsStopSignal(Sig) then
+        begin
+          WriteLn(StdErr, '[INFO] Process received ', SignalName(Sig), ' (signal ', Sig, ')');
+          FPendingSignal := Sig;
+          Exit(True);
+        end;
+        SignalToDeliver := Pointer(PtrUInt(Sig));
+      end
+      else if GetRegisters(Regs) then
+      begin
+        { The step landed on another active breakpoint: that is a hit }
+        {$IFDEF CPUX86_64}
+        BpIdx := FindBreakpoint(Regs.RIP);
+        {$ENDIF}
+        {$IFDEF CPUI386}
+        BpIdx := FindBreakpoint(Regs.EIP);
+        {$ENDIF}
+        if (BpIdx >= 0) and FBreakpoints[BpIdx].Active then
+        begin
+          FLastBreakpointAddr := FBreakpoints[BpIdx].Address;
+          {$IFDEF CPUX86_64}
+          FLastBreakpointRBP := Regs.RBP;
+          {$ENDIF}
+          {$IFDEF CPUI386}
+          FLastBreakpointRBP := Regs.EBP;
+          {$ENDIF}
+          if gVerbose then
+            WriteLn(StdErr, '[INFO] Hit breakpoint at 0x', IntToHex(FLastBreakpointAddr, 16));
+          Exit(True);
+        end;
+      end;
+    end;
+  end;
 
   // Continue + wait loop: re-injects benign signals automatically
   while True do
@@ -587,6 +661,7 @@ var
   WaitResult: TPid;
   Sig: Integer;
   SignalToDeliver: Pointer;
+  HaveStatus: Boolean;
 begin
   Result := False;
 
@@ -598,27 +673,35 @@ begin
 
   SignalToDeliver := nil;
 
+  { On a breakpoint, stepping over it IS the single step }
+  if not StepOverBreakpointAtPC(HaveStatus, Status) then
+    Exit;
+
   // Step + wait loop: re-injects benign signals and re-steps automatically
   while True do
   begin
-    if ptrace(PTRACE_SINGLESTEP, FPID, nil, SignalToDeliver) = -1 then
+    if not HaveStatus then
     begin
-      WriteLn(StdErr, '[ERROR] Failed to single step: ', SysErrorMessage(fpgeterrno));
-      Exit;
-    end;
+      if ptrace(PTRACE_SINGLESTEP, FPID, nil, SignalToDeliver) = -1 then
+      begin
+        WriteLn(StdErr, '[ERROR] Failed to single step: ', SysErrorMessage(fpgeterrno));
+        Exit;
+      end;
 
-    SignalToDeliver := nil;
+      SignalToDeliver := nil;
 
-    // Wait for step to complete
-    gWaitingPID := FPID;
-    gUserInterrupted := False;
-    WaitResult := FpWaitPid(FPID, @Status, 0);
-    gWaitingPID := -1;
-    if WaitResult = -1 then
-    begin
-      WriteLn(StdErr, '[ERROR] Failed to wait for step: ', SysErrorMessage(fpgeterrno));
-      Exit;
+      // Wait for step to complete
+      gWaitingPID := FPID;
+      gUserInterrupted := False;
+      WaitResult := FpWaitPid(FPID, @Status, 0);
+      gWaitingPID := -1;
+      if WaitResult = -1 then
+      begin
+        WriteLn(StdErr, '[ERROR] Failed to wait for step: ', SysErrorMessage(fpgeterrno));
+        Exit;
+      end;
     end;
+    HaveStatus := False;
 
     // Check step result
     if WIFSTOPPED(Status) then
@@ -1092,47 +1175,65 @@ begin
     Exit;
   end;
 
-  // Step 2: Restore the original instruction (remove INT3)
-  if ptrace(PTRACE_POKEDATA, FPID, Pointer(PtrUInt(BreakpointAddr)),
+  { The INT3 stays in place: the stop is reported AT the breakpoint, with
+    its instruction not yet run, and Continue or Step runs it on resuming
+    (StepOverBreakpointAtPC).  Stepping over it here, before the engine
+    looked at the stop, showed the engine the state one instruction on: a
+    pushq after a call moved RSP, so RunToReturn took the return for a
+    deeper activation and let the program run to its end. }
+  Result := True;
+end;
+
+function TLinuxPtraceAdapter.StepOverBreakpointAtPC(out Stepped: Boolean;
+  out Status: cInt): Boolean;
+var
+  Regs: TRegisters;
+  PC: QWord;
+  Idx: Integer;
+begin
+  Result := False;
+  Stepped := False;
+  Status := 0;
+  if not GetRegisters(Regs) then
+    Exit;
+  {$IFDEF CPUX86_64}
+  PC := Regs.RIP;
+  {$ENDIF}
+  {$IFDEF CPUI386}
+  PC := Regs.EIP;
+  {$ENDIF}
+  Idx := FindBreakpoint(PC);
+  if (Idx < 0) or not FBreakpoints[Idx].Active then
+    Exit(True);
+
+  if ptrace(PTRACE_POKEDATA, FPID, Pointer(PtrUInt(PC)),
             Pointer(FBreakpoints[Idx].OriginalData)) = -1 then
   begin
     WriteLn(StdErr, '[ERROR] Failed to restore original instruction');
     Exit;
   end;
-
-  // Step 3: Single-step over the original instruction
   if ptrace(PTRACE_SINGLESTEP, FPID, nil, nil) = -1 then
   begin
-    WriteLn(StdErr, '[ERROR] Failed to single-step over restored instruction');
+    WriteLn(StdErr, '[ERROR] Failed to single-step over breakpoint');
     Exit;
   end;
-
-  // Wait for single-step to complete
   if FpWaitPid(FPID, @Status, 0) = -1 then
   begin
     WriteLn(StdErr, '[ERROR] Failed to wait for single-step');
     Exit;
   end;
+  Stepped := True;
+  if not WIFSTOPPED(Status) then
+    Exit(True);  { the process ended: there is nothing to re-insert into }
 
-  // Clear DR6 in case the single-stepped instruction triggered a watchpoint
+  { Clear DR6 in case the stepped instruction triggered a watchpoint }
   WriteDebugRegister(6, 0);
-
-  // Step 4: Re-insert the breakpoint (put INT3 back)
-  // Create modified data with INT3
-  if ptrace(PTRACE_PEEKDATA, FPID, Pointer(PtrUInt(BreakpointAddr)), nil) = -1 then
-  begin
-    WriteLn(StdErr, '[ERROR] Failed to read memory for breakpoint re-insertion');
-    Exit;
-  end;
-
-  // Write INT3 back
-  if ptrace(PTRACE_POKEDATA, FPID, Pointer(PtrUInt(BreakpointAddr)),
-            Pointer(FBreakpoints[Idx].OriginalData and $FFFFFFFFFFFFFF00 or $CC)) = -1 then
+  if ptrace(PTRACE_POKEDATA, FPID, Pointer(PtrUInt(PC)),
+            Pointer(FBreakpoints[Idx].OriginalData and not cLong($FF) or $CC)) = -1 then
   begin
     WriteLn(StdErr, '[ERROR] Failed to re-insert breakpoint');
     Exit;
   end;
-
   Result := True;
 end;
 

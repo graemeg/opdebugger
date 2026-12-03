@@ -89,8 +89,9 @@ type
     function IsHookEntry(AAddr: QWord): Boolean;
     { The hook a stop at AAddr is in, before its frame is built: 0 at the
       entry, 1 after its first instruction (x86_64's pushq %rbp, which an
-      adapter that steps over the breakpoint at once has already run), -1
-      when AAddr is not at a hook entry. }
+      adapter that steps over a breakpoint before it reports the stop has
+      already run -- the Windows adapter still does), -1 when AAddr is not
+      at a hook entry. }
     function HookEntryStep(AAddr: QWord): Integer;
     { Read a pointer-sized word; False when the memory cannot be read. }
     function ReadWord(AAddr: QWord; out AValue: QWord): Boolean;
@@ -3484,7 +3485,7 @@ begin
       is not built, so the frame pointer is still the caller's and the
       return address is in the link register (AArch64) or on the stack
       (x86_64): on top at the entry, under the saved %rbp after the first
-      instruction (the Linux adapter steps over a breakpoint before it
+      instruction (an adapter that steps over a breakpoint before it
       reports the stop).  Take the caller from there, keep the frame
       pointer, and walk on as usual.  (No bare Continue in this class: it
       names TDebuggerEngine.Continue, which resumes the program.) }
