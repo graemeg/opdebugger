@@ -85,7 +85,7 @@ run_test() {
             > "$test_base.compile.log" 2>&1; then
         echo -e "${RED}  FAILED: Compilation${NC}"
         cat "$test_base.compile.log"
-        ((FAILED++))
+        FAILED=$((FAILED + 1))
         return 1
     fi
 
@@ -113,7 +113,7 @@ run_test() {
         local pdr_status=${PIPESTATUS[0]}
         if [ "$pdr_status" -ne 0 ]; then
             echo -e "${RED}  ✗ FAILED: pdr exited with status $pdr_status${NC}"
-            ((FAILED++))
+            FAILED=$((FAILED + 1))
             return 1
         fi
     else
@@ -127,12 +127,12 @@ run_test() {
         if diff -u <(sed -E 's/@\$[0-9A-Fa-f]+/@$<addr>/g' "$test_base.expected" | tr '[:upper:]' '[:lower:]') \
                    <(sed -E 's/@\$[0-9A-Fa-f]+/@$<addr>/g' "$test_base.actual" | tr '[:upper:]' '[:lower:]') > "$test_base.diff"; then
             echo -e "${GREEN}  ✓ PASSED${NC}"
-            ((PASSED++))
+            PASSED=$((PASSED + 1))
             return 0
         else
             echo -e "${RED}  ✗ FAILED${NC}"
             cat "$test_base.diff"
-            ((FAILED++))
+            FAILED=$((FAILED + 1))
             return 1
         fi
     else

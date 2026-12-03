@@ -66,7 +66,7 @@ run_test() {
     if ! "$PPCX64" "@$FPC_CFG" -gO "$test_name" -o"$test_base" > "$test_base.compile.log" 2>&1; then
         echo -e "${RED}  FAILED: Compilation${NC}"
         cat "$test_base.compile.log"
-        ((FAILED++))
+        FAILED=$((FAILED + 1))
         return 1
     fi
 
@@ -91,12 +91,12 @@ run_test() {
         if diff -u <(sed -E 's/@\$[0-9A-Fa-f]+/@$<addr>/g' "$test_base.expected" | tr '[:upper:]' '[:lower:]') \
                    <(sed -E 's/@\$[0-9A-Fa-f]+/@$<addr>/g' "$test_base.actual" | tr '[:upper:]' '[:lower:]') > "$test_base.diff"; then
             echo -e "${GREEN}  ✓ PASSED${NC}"
-            ((PASSED++))
+            PASSED=$((PASSED + 1))
             return 0
         else
             echo -e "${RED}  ✗ FAILED${NC}"
             cat "$test_base.diff"
-            ((FAILED++))
+            FAILED=$((FAILED + 1))
             return 1
         fi
     else
