@@ -488,6 +488,8 @@ begin
   case Def.Kind of
     Ord(rhkStringRelease):   KindStr := 'StringRelease';
     Ord(rhkDynArrayRelease): KindStr := 'DynArrayRelease';
+    Ord(rhkRaise):           KindStr := 'Raise';
+    Ord(rhkRuntimeError):    KindStr := 'RuntimeError';
   else
     KindStr := 'Unknown(' + IntToStr(Def.Kind) + ')';
   end;

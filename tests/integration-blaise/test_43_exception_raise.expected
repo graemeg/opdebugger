@@ -1,0 +1,5 @@
+Exception: EKaboom — 'fuse too long'
+  raised at test_43_exception_raise.pas:17
+[CALLSTACK]
+#1 Detonate at test_43_exception_raise.pas:17
+#2 main at test_43_exception_raise.pas:25

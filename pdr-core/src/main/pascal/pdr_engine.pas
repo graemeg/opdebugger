@@ -63,7 +63,9 @@ type
     FNextHandle: TBreakpointHandle;
     FDisplayList: array of String;   // Expressions for auto-display
     FWatchpoints: array of TWatchpointEntry;
-    FRaiseBreakpointAddr: QWord;     // Address of fpc_raiseexception (0 = not set)
+    FRaiseBreakpointAddr: QWord;     // Address of fpc_raiseexception or _Raise (0 = not set)
+    FRaiseIsBlaise: Boolean;          // FRaiseBreakpointAddr is Blaise's _Raise (rhkRaise)
+    FRunErrorBreakpointAddr: QWord;  // Address of Blaise's _RuntimeError (0 = not set)
     FCatchExceptions: Boolean;        // Break on raise (default: True)
     FLastException: TExceptionInfo;  // Cleared on each Run/Continue/Step; set in HandleExceptionBreakpoint
     FSourceCache: TStringList;       // File cache: Name=filepath, Objects[]=TStringList of lines
@@ -77,6 +79,27 @@ type
     function FindBreakpointByHandle(Handle: TBreakpointHandle): Integer;
     function FindBreakpointByAddress(Address: QWord): Integer;
     procedure HandleExceptionBreakpoint;
+    { Blaise's _Raise(Obj): the class from its typeinfo, the message when
+      the class descends from Exception. }
+    procedure HandleBlaiseRaise;
+    { Blaise's _RuntimeError(ACode, AMsg): the code and the message. }
+    procedure HandleRuntimeErrorBreakpoint;
+    { True when AAddr is the entry of a hook pdr stops at before its
+      prologue, where the caller's frame is not yet linked. }
+    function IsHookEntry(AAddr: QWord): Boolean;
+    { The hook a stop at AAddr is in, before its frame is built: 0 at the
+      entry, 1 after its first instruction (x86_64's pushq %rbp, which an
+      adapter that steps over the breakpoint at once has already run), -1
+      when AAddr is not at a hook entry. }
+    function HookEntryStep(AAddr: QWord): Integer;
+    { Read a pointer-sized word; False when the memory cannot be read. }
+    function ReadWord(AAddr: QWord; out AValue: QWord): Boolean;
+    { A Blaise string from its data pointer: the length is the Int64 8 bytes
+      before it.  '' for nil or an implausible length. }
+    function ReadBlaiseString(AData: QWord): String;
+    { The innermost frame with a source line, skipping RTL frames that have
+      none; False when no frame has one. }
+    function FirstSourceFrame(out AFrame: TStackFrame): Boolean;
     procedure ApplyPendingBreakpoints;
     function LoadSourceFile(const FileName: String): TStringList;
     procedure BuildFrameCache;
@@ -408,13 +431,26 @@ begin
       WriteLn(StdErr, '[DEBUG] Non-PIE binary — no slide needed');
   end;
 
-  { Set internal breakpoint on fpc_raiseexception for exception catching.
-    The symbol address from the ELF symtab is a link-time address; for PIE
-    binaries it needs the same ASLR slide applied. }
-  FRaiseBreakpointAddr := TELFSectionReader.FindSymbolAddress(FBinaryPath, 'FPC_RAISEEXCEPTION');
-  if FRaiseBreakpointAddr <> 0 then
+  { Set internal breakpoints for exception catching.  A Blaise program
+    names its hooks in OPDF (recRuntimeHelper rhkRaise / rhkRuntimeError,
+    already slid); an FPC program is found by fpc_raiseexception in the ELF
+    symtab, a link-time address that for PIE binaries needs the same ASLR
+    slide applied. }
+  FRaiseIsBlaise := FDebugInfoReader.FindRuntimeHelper(rhkRaise, FRaiseBreakpointAddr);
+  if not FRaiseIsBlaise then
   begin
-    FRaiseBreakpointAddr := FRaiseBreakpointAddr + Slide;
+    FRaiseBreakpointAddr := TELFSectionReader.FindSymbolAddress(FBinaryPath, 'FPC_RAISEEXCEPTION');
+    if FRaiseBreakpointAddr <> 0 then
+      FRaiseBreakpointAddr := FRaiseBreakpointAddr + Slide;
+  end;
+  if not FDebugInfoReader.FindRuntimeHelper(rhkRuntimeError, FRunErrorBreakpointAddr) then
+    FRunErrorBreakpointAddr := 0;
+  if FRunErrorBreakpointAddr <> 0 then
+  begin
+    if not FProcessController.SetBreakpoint(FRunErrorBreakpointAddr) then
+      FRunErrorBreakpointAddr := 0
+    else if gVerbose then
+      WriteLn(StdErr, '[DEBUG] Runtime-error breakpoint set at $', HexStr(FRunErrorBreakpointAddr, 16));
   end;
   if FRaiseBreakpointAddr <> 0 then
   begin
@@ -429,7 +465,7 @@ begin
   else
   begin
     if gVerbose then
-      WriteLn(StdErr, '[DEBUG] fpc_raiseexception not found in symbol table — exception catching disabled');
+      WriteLn(StdErr, '[DEBUG] no raise hook (_Raise or fpc_raiseexception) — exception catching disabled');
   end;
 
   ApplyPendingBreakpoints;
@@ -522,6 +558,15 @@ begin
           WriteLn(StdErr, '[DEBUG] Exception raised but catching disabled — continuing');
         ConditionMet := False;
       end;
+    end;
+
+    { A fatal runtime error always stops: the program is about to end, so
+      this is the last chance to look at it. }
+    if (FRunErrorBreakpointAddr <> 0) and (BpAddr = FRunErrorBreakpointAddr) then
+    begin
+      HandleRuntimeErrorBreakpoint;
+      Result := True;
+      Exit;
     end;
 
     { Check if we hit a conditional breakpoint }
@@ -1537,6 +1582,14 @@ var
   LineInfo: TLineInfo;
   InstSize: QWord;
 begin
+  if FRaiseIsBlaise then
+  begin
+    HandleBlaiseRaise;
+    Exit;
+  end;
+  FLastException.IsRuntimeError := False;
+  FLastException.ErrorCode := 0;
+
   { Read registers to get exception object (RDI) and raise address (RSI) }
   if not FProcessController.GetRegisters(Regs) then
   begin
@@ -1679,6 +1732,175 @@ begin
     FLastException.SourceLine := 0;
   end;
 
+end;
+
+function TDebuggerEngine.ReadWord(AAddr: QWord; out AValue: QWord): Boolean;
+var
+  Buf: array[0..7] of Byte;
+begin
+  AValue := 0;
+  FillChar(Buf, SizeOf(Buf), 0);
+  Result := (AAddr <> 0) and FProcessController.ReadMemory(AAddr, 8, Buf);
+  if Result then
+    AValue := PQWord(@Buf)^;
+end;
+
+function TDebuggerEngine.ReadBlaiseString(AData: QWord): String;
+var
+  Len: QWord;
+  Buf: array of Byte;
+  I: Integer;
+begin
+  Result := '';
+  if not ReadWord(AData - 8, Len) then
+    Exit;
+  if (Int64(Len) <= 0) or (Len > 65536) then
+    Exit;
+  SetLength(Buf, Len);
+  if not FProcessController.ReadMemory(AData, Len, Buf[0]) then
+    Exit;
+  SetLength(Result, Len);
+  for I := 0 to Integer(Len) - 1 do
+    Result[I + 1] := Chr(Buf[I]);
+end;
+
+function TDebuggerEngine.IsHookEntry(AAddr: QWord): Boolean;
+begin
+  Result := (AAddr <> 0) and
+    (((AAddr = FRaiseBreakpointAddr) and FRaiseIsBlaise) or
+     (AAddr = FRunErrorBreakpointAddr));
+end;
+
+function TDebuggerEngine.HookEntryStep(AAddr: QWord): Integer;
+begin
+  Result := -1;
+  if IsHookEntry(AAddr) then
+    Result := 0
+  {$IFDEF CPUX86_64}
+  { Blaise begins every routine with pushq %rbp, one byte }
+  else if (AAddr > 0) and IsHookEntry(AAddr - 1) then
+    Result := 1
+  {$ENDIF}
+  ;
+end;
+
+function TDebuggerEngine.FirstSourceFrame(out AFrame: TStackFrame): Boolean;
+var
+  Frames: TStackFrameArray;
+  I: Integer;
+begin
+  Result := False;
+  Frames := GetStackFrames(32);
+  for I := 0 to High(Frames) do
+    if Frames[I].HasLine then
+    begin
+      AFrame := Frames[I];
+      Exit(True);
+    end;
+end;
+
+procedure TDebuggerEngine.HandleBlaiseRaise;
+const
+  { Blaise object layout (OPDF spec, recRuntimeHelper): vtable at +0,
+    the first field (Exception.FMessage) at +8; typeinfo: parent at +0,
+    class name at +16 }
+  TI_PARENT = 0;
+  TI_CLASSNAME = 16;
+  OBJ_FMESSAGE = 8;
+  MAX_DEPTH = 64;
+var
+  Regs: TRegisters;
+  ObjPtr, VTable, TI, NamePtr, MsgPtr: QWord;
+  Depth: Integer;
+  IsException: Boolean;
+  Frame: TStackFrame;
+begin
+  FLastException.IsValid := True;
+  FLastException.IsRuntimeError := False;
+  FLastException.ErrorCode := 0;
+  FLastException.ClassName := '<unknown>';
+  FLastException.Message := '';
+  FLastException.RaiseAddr := 0;
+  FLastException.SourceFile := '';
+  FLastException.SourceLine := 0;
+
+  if not FProcessController.GetRegisters(Regs) then
+    Exit;
+  {$IF DEFINED(CPUX86_64)}
+  ObjPtr := Regs.RDI;
+  {$ELSEIF DEFINED(CPUAARCH64)}
+  ObjPtr := Regs.X[0];
+  {$ELSE}
+  ObjPtr := 0;
+  {$IFEND}
+
+  if (ObjPtr <> 0) and ReadWord(ObjPtr, VTable) and ReadWord(VTable, TI) then
+  begin
+    if ReadWord(TI + TI_CLASSNAME, NamePtr) and (NamePtr <> 0) then
+      FLastException.ClassName := ReadBlaiseString(NamePtr);
+    { FMessage is Exception's first field: read it only for a class that
+      descends from Exception, as +8 is anything at all in another class }
+    IsException := False;
+    Depth := 0;
+    while (TI <> 0) and (Depth < MAX_DEPTH) and not IsException do
+    begin
+      if ReadWord(TI + TI_CLASSNAME, NamePtr) and (NamePtr <> 0) and
+         (ReadBlaiseString(NamePtr) = 'Exception') then
+        IsException := True
+      else if not ReadWord(TI + TI_PARENT, TI) then
+        TI := 0;
+      Inc(Depth);
+    end;
+    if IsException and ReadWord(ObjPtr + OBJ_FMESSAGE, MsgPtr) and (MsgPtr <> 0) then
+      FLastException.Message := ReadBlaiseString(MsgPtr);
+  end;
+
+  if FirstSourceFrame(Frame) then
+  begin
+    FLastException.RaiseAddr := Frame.Address;
+    FLastException.SourceFile := Frame.FileName;
+    FLastException.SourceLine := Frame.LineNumber;
+  end;
+end;
+
+procedure TDebuggerEngine.HandleRuntimeErrorBreakpoint;
+var
+  Regs: TRegisters;
+  Code: Integer;
+  MsgPtr: QWord;
+  Frame: TStackFrame;
+begin
+  FLastException.IsValid := True;
+  FLastException.IsRuntimeError := True;
+  FLastException.ErrorCode := 0;
+  FLastException.Message := '';
+  FLastException.RaiseAddr := 0;
+  FLastException.SourceFile := '';
+  FLastException.SourceLine := 0;
+
+  Code := 0;
+  MsgPtr := 0;
+  if FProcessController.GetRegisters(Regs) then
+  begin
+    {$IF DEFINED(CPUX86_64)}
+    Code := LongInt(DWord(Regs.RDI));
+    MsgPtr := Regs.RSI;
+    {$ELSEIF DEFINED(CPUAARCH64)}
+    Code := LongInt(DWord(Regs.X[0]));
+    MsgPtr := Regs.X[1];
+    {$IFEND}
+  end;
+  FLastException.ErrorCode := Code;
+  FLastException.ClassName := 'Runtime error ' + IntToStr(Code);
+  if MsgPtr <> 0 then
+    FLastException.Message := ReadBlaiseString(MsgPtr);
+
+  if FirstSourceFrame(Frame) then
+  begin
+    FLastException.RaiseAddr := Frame.Address;
+    FLastException.SourceFile := Frame.FileName;
+    FLastException.SourceLine := Frame.LineNumber;
+  end;
 end;
 
 { Breakpoints }
@@ -3258,8 +3480,27 @@ begin
     Result[FrameCount] := MakeStackFrame(FrameCount, RetAddr);
     Inc(FrameCount);
 
+    { Stopped at the start of a hook (_Raise, _RuntimeError): the frame
+      is not built, so the frame pointer is still the caller's and the
+      return address is in the link register (AArch64) or on the stack
+      (x86_64): on top at the entry, under the saved %rbp after the first
+      instruction (the Linux adapter steps over a breakpoint before it
+      reports the stop).  Take the caller from there, keep the frame
+      pointer, and walk on as usual.  (No bare Continue in this class: it
+      names TDebuggerEngine.Continue, which resumes the program.) }
+    if (FrameCount = 1) and (HookEntryStep(RetAddr) >= 0) then
+    begin
+      {$IFDEF CPUX86_64}
+      StackPtr := StackPtr + QWord(8 * HookEntryStep(RetAddr));
+      if not ReadWord(StackPtr, RetAddr) then
+        Break;
+      StackPtr := StackPtr + 8;
+      {$ELSE}
+      RetAddr := Regs.X[30];
+      {$ENDIF}
+    end
     { Try unwind info first, fall back to frame-pointer walking }
-    if FDebugInfoReader.FindUnwindEntry(RetAddr, UnwindEntry) then
+    else if FDebugInfoReader.FindUnwindEntry(RetAddr, UnwindEntry) then
     begin
       if UnwindEntry.CFARegister = 1 then
         CFA := StackPtr + QWord(Int64(UnwindEntry.CFAOffset))

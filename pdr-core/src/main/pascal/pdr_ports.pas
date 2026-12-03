@@ -258,10 +258,17 @@ type
     ColumnNumber: Word;
   end;
 
-  { Exception information captured at the exception breakpoint (fpc_raiseexception).
-    Populated by TDebuggerEngine.HandleExceptionBreakpoint. }
+  { Exception information captured at an exception breakpoint: FPC's
+    fpc_raiseexception, or Blaise's _Raise and _RuntimeError hooks (OPDF
+    recRuntimeHelper kinds rhkRaise and rhkRuntimeError).  Populated by
+    TDebuggerEngine.HandleExceptionBreakpoint and
+    HandleRuntimeErrorBreakpoint.  For a runtime error, ClassName reads
+    'Runtime error <code>' so a consumer that knows only exceptions still
+    reports it sensibly. }
   TExceptionInfo = record
     IsValid:    Boolean;   { True when this record holds valid exception data }
+    IsRuntimeError: Boolean; { a fatal runtime error, not an exception }
+    ErrorCode:  Integer;   { the runtime error's code (0 for an exception) }
     ClassName:  String;    { Exception class name, e.g. 'EAccessViolation' }
     Message:    String;    { FMessage value (may be empty) }
     RaiseAddr:  QWord;     { Address passed to fpc_raiseexception }

@@ -1,0 +1,9 @@
+Exception: TSignal — (no message)
+  raised at test_44_unhandled_plain.pas:18
+[CALLSTACK]
+#1 Fire at test_44_unhandled_plain.pas:18
+Runtime error 217: unhandled exception TSignal
+  at test_44_unhandled_plain.pas:18
+[CALLSTACK]
+#3 Fire at test_44_unhandled_plain.pas:18
+#4 main at test_44_unhandled_plain.pas:22

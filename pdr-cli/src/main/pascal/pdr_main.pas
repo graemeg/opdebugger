@@ -189,6 +189,13 @@ begin
   Exc := FEngine.LastException;
   if not Exc.IsValid then
     Exit;
+  if Exc.IsRuntimeError then
+  begin
+    WriteLn('Runtime error ', Exc.ErrorCode, ': ', Exc.Message);
+    if Exc.SourceFile <> '' then
+      WriteLn('  at ', ExtractFileName(Exc.SourceFile), ':', Exc.SourceLine);
+    Exit;
+  end;
   if Exc.Message <> '' then
     WriteLn('Exception: ', Exc.ClassName, ' — ''', Exc.Message, '''')
   else

@@ -1,0 +1,5 @@
+Runtime error 201: range check error
+  at test_45_runtime_error.pas:15
+[CALLSTACK]
+#2 Probe at test_45_runtime_error.pas:15
+#3 main at test_45_runtime_error.pas:20

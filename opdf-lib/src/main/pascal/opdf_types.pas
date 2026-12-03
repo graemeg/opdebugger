@@ -104,11 +104,13 @@ type
   { Runtime-helper kind — identifies which RTL entry point a recRuntimeHelper
     record names.  Keyed by a stable ordinal rather than the mangled symbol so
     the debug-info contract survives a rename of the underlying RTL routine.
-    The debugger injects these (it never breaks on them); they are NOT user
-    functions and deliberately stay out of the recFunctionScope namespace. }
+    The debugger injects the release helpers and breaks on the hooks; none
+    is a user function, so all stay out of the recFunctionScope namespace. }
   TRuntimeHelperKind = (
     rhkStringRelease   = 0,  // void _StringRelease(ptr)   — release a +1 string transient
-    rhkDynArrayRelease = 1   // void _DynArrayRelease(ptr)  — release a +1 dynarray transient
+    rhkDynArrayRelease = 1,  // void _DynArrayRelease(ptr)  — release a +1 dynarray transient
+    rhkRaise           = 2,  // hook: void _Raise(obj)      — every raise enters here
+    rhkRuntimeError    = 3   // hook: void _RuntimeError(code: Int32; msg: string) — fatal error, never returns
   );
 
   { Constant value kind }

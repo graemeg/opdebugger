@@ -351,6 +351,17 @@ NOTE: Consider whether array assignment should remain strictly per-element (`Som
 * [x] Add `catch` / `nocatch` CLI commands to enable/disable break on raise
 * [x] Disambiguate internal breakpoint from user breakpoints in Continue
 * [x] Integration test: `test_23_exception.pas` — 23/23 tests passing
+* [x] Blaise programs: the compiler names its hooks in OPDF (`recRuntimeHelper`
+  kinds `rhkRaise` and `rhkRuntimeError`), so the breakpoints need no symbol table
+  and work on Mach-O as on ELF
+* [x] Blaise `_Raise`: class name from the typeinfo, `FMessage` (+8) only for a class
+  that descends from `Exception`
+* [x] Blaise `_RuntimeError`: display `Runtime error <code>: <message>` with the first
+  source frame; always stops, as the program is about to end
+* [x] Call stack at a hook entry: the caller is taken from the link register or the
+  stack, before the frame is built (also after the Linux adapter's step-over)
+* [x] Integration tests: `test_43_exception_raise`, `test_44_unhandled_plain`,
+  `test_45_runtime_error` (integration-blaise)
 
 ==== Feature 14: Compile-Time Constants
 
