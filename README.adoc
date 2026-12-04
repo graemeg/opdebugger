@@ -6,9 +6,10 @@
 :source-highlighter: rouge
 :icons: font
 
-A custom debug information format and debugger designed specifically for Free Pascal Compiler (FPC) and Object Pascal language features.
+A debug information format designed for Object Pascal, and PDR (Pascal Debug Reference), the debugger that reads it.  The https://github.com/graemeg/blaise[Blaise] compiler and an OPDF-capable Free Pascal Compiler (FPC) both produce it.
 
-image:https://img.shields.io/badge/FPC-3.3.1+-blue.svg[FPC Version]
+image:https://img.shields.io/badge/version-0.5.0-blue.svg[Version]
+image:https://img.shields.io/badge/builds%20with-FPC%203.2.2+-blue.svg[FPC Version]
 image:https://img.shields.io/badge/license-BSD--3--Clause-green.svg[License]
 
 toc::[]
@@ -24,7 +25,18 @@ The Object Pascal Debug Format (OPDF) provides native, first-class support for O
 * *Sets* with enum member name display
 * *Method call injection* for getter property evaluation
 
-OPDF data is embedded as an ELF `.opdf` section, with all addresses resolved at link time by the assembler/linker. The FPC compiler emits this section via the `-gO` flag.
+OPDF data is embedded in the executable, with all addresses resolved at link time:
+
+[cols="1,2"]
+|===
+|Container |Section
+
+|ELF (Linux, FreeBSD) |`.opdf`
+|Mach-O (macOS) |`__OPDF,__opdf`
+|PE/COFF (Windows) |`.opdf` (emitted by Blaise; not yet read by PDR)
+|===
+
+Blaise emits OPDF with `--debug-opdf`; an OPDF-capable FPC emits it with `-gO`.  Readers check the format version, which is currently 2.
 
 == Project Structure
 
@@ -32,21 +44,23 @@ This is a multi-module project built with https://github.com/graemeg/pasbuild[Pa
 
 * *opdf-lib*: OPDF binary format definitions, reader/writer library, ELF section extractor
 * *pdr-core*: PDR debugger core engine (hexagonal architecture, platform-agnostic)
-* *pdr-adapters*: Platform-specific adapters (Linux ptrace, OPDF reader, x86_64/i386 arch)
-* *pdr-cli*: Command-line debugger interface (REPL)
+* *pdr-adapters*: Platform-specific adapters (Linux and FreeBSD ptrace, macOS Mach, an untested Windows debug-API adapter, the OPDF reader, x86_64/AArch64/i386/ARM architecture adapters)
+* *pdr-cli*: Command-line debugger interface (`pdr`, an interactive REPL with a batch/script mode)
+* *pdr-dap*: Debug Adapter Protocol server over stdio (`pdr-dap`), for IDEs such as Hexagram
 * *tools*: Diagnostic tools (`opdf_dump` — OPDF section analyser)
 
 == Building
 
-Requires https://github.com/graemeg/pasbuild[PasBuild] and FPC 3.3.1+ with OPDF support (`-gO` flag):
+Requires https://github.com/graemeg/pasbuild[PasBuild] and FPC 3.2.2 or later.  PDR itself is built with a stock FPC; only the FPC-produced test programs need an OPDF-capable compiler.
 
 [source,bash]
 ----
 # Build all modules
 pasbuild compile
 
-# Build specific module
-pasbuild compile -m pdr-core
+# Build the debugger and the DAP server
+pasbuild compile -m pdr-cli
+pasbuild compile -m pdr-dap
 
 # View dependency graph
 pasbuild compile -v
@@ -54,23 +68,43 @@ pasbuild compile -v
 
 == Testing
 
-Integration tests use a shell-based test runner that compiles test programs with `-gO`, feeds debugger commands via stdin, and compares output against expected results:
+Each suite compiles its test programs, drives the debugger with a command script, and compares the output with the expected results.
+
+[cols="1,3"]
+|===
+|Suite |Covers
+
+|`tests/integration-blaise` |40 programs compiled by Blaise: the main suite, run on every supported platform
+|`tests/integration` |41 programs compiled by an OPDF-capable FPC (`-gO`), Linux x86_64
+|`tests/dap-integration` |`pdr-dap` over the Debug Adapter Protocol
+|`tests/macos-adapter` |the macOS Mach adapter
+|===
 
 [source,bash]
 ----
-# Run all integration tests
-cd tests/integration
-bash run_tests.sh
+# Blaise suite: point it at a Blaise tree and compiler
+BLAISE_ROOT=~/devel/blaise BLAISE=~/devel/blaise/compiler/target/blaise \
+  bash tests/integration-blaise/run_tests.sh
 
 # Run a single test
-bash run_tests.sh test_01_primitives
+bash tests/integration-blaise/run_tests.sh test_01_primitives
 ----
+
+Linux x86_64 must be tested on a real x86-64 kernel: Rosetta does not implement `ptrace`.  `scripts/linux-qemu.sh` runs a Debian 12 VM under QEMU for that purpose.
 
 == Current Status
 
-PDR is a standalone CLI debugger (reference implementation) that reads OPDF data and controls the debuggee via Linux ptrace. It currently supports:
+PDR is the reference debugger for OPDF.  It runs on:
 
-* Breakpoints by file:line, hex address, or variable name
+* Linux x86_64 (ptrace)
+* FreeBSD x86_64 (ptrace)
+* macOS arm64 (Mach)
+
+It currently supports:
+
+* Launching a program, or attaching to a running process (`attach`/`detach`), with the ASLR slide applied for position-independent executables
+* Breakpoints by file:line, hex address, function name, or variable name
+* Multi-threaded programs: a breakpoint stops the thread that hit it and every other thread of the program
 * Hit-count conditional breakpoints (`break ... if count=N`)
 * Source-level stepping (step over and step into)
 * Call stack display with function names and source locations
@@ -82,15 +116,17 @@ PDR is a standalone CLI debugger (reference implementation) that reads OPDF data
 * Local variable listing with scope awareness (including nested procedures)
 * Structured inspect command for records, classes, and interfaces
 * Auto-print display list (`display`/`undisplay`)
-* Hardware watchpoints via x86_64 debug registers (DR0-DR3)
-* Break on exception raise with class name and message display
+* Hardware watchpoints (x86_64 debug registers DR0-DR3, AArch64 watchpoint registers)
+* Break on exception raise with class name and message display, for Blaise and FPC programs
+* A stop where a Blaise program ends with a runtime error, reported as `Runtime error <code>: <message>` with its source location
+* Thread-local variables
 * Method call injection for getter property evaluation (x86_64 SysV ABI, register save/restore, INT3 sentinel, red zone handling, managed return types)
 
-27 automated integration tests cover all of the above.
+Stopping on a Blaise raise or runtime error needs a program built by a Blaise compiler that names those hooks in OPDF: Blaise v0.16.2 or later.
 
 === Known Limitations
 
-* ELF64 only (Linux x86_64). Windows PE/COFF and macOS Mach-O are planned.
+* Windows is not supported yet.  PDR reads PE/COFF, and a Windows debug-API adapter exists, but it has never been run.
 * Stack unwinding relies on RBP frame pointer chains, which breaks with optimised RTL compiled without frame pointers.
 * Variant records, Variant type, and generics are not yet covered.
 
@@ -100,7 +136,9 @@ See `docs/progress.adoc` for the full progress tracker and roadmap.
 
 See the `docs/` directory:
 
-* *opdf-specification.adoc*: Complete binary format specification (v0.3.0, 20 record types)
+* *opdf-specification.adoc*: Complete binary format specification
+* *blaise-opdf-integration.adoc*: How the Blaise compiler emits OPDF
+* *opdf-roadmap.adoc*: OPDF and PDR roadmap
 * *architecture.adoc*: Debugger architecture and command trace documentation
 * *design-decisions.adoc*: Architecture, design pattern, and data type decisions
 * *feature-specs.adoc*: Detailed feature specifications
@@ -113,13 +151,13 @@ PDR uses Hexagonal Architecture (Ports and Adapters):
 
 * *Core Domain*: Pure debugging logic, platform-agnostic (`pdr_engine.pas`, `pdr_typesys.pas`)
 * *Ports*: Interfaces defined in `pdr_ports.pas` (IProcessController, IDebugInfoReader, IArchAdapter)
-* *Adapters*: Platform-specific implementations (Linux ptrace, OPDF reader, x86_64 arch)
+* *Adapters*: Platform-specific implementations (Linux/FreeBSD ptrace, macOS Mach, OPDF reader, architecture adapters)
 
 This enables:
 
 * Platform independence — core engine has no platform imports
 * Support for multiple debug formats (OPDF, potentially DWARF)
-* Multiple UI frontends (CLI, TUI, IDE integration) — integrating into an IDE requires only implementing the adapter interfaces; all type evaluation, property resolution, breakpoint logic, call injection, and display formatting are reusable as-is
+* Multiple UI frontends (the CLI and the DAP server share one engine) — integrating into an IDE requires only implementing the adapter interfaces; all type evaluation, property resolution, breakpoint logic, call injection, and display formatting are reusable as-is
 
 == Relationship with DWARF
 
