@@ -218,16 +218,16 @@ const
 
 type
   mach_port_t = UInt32;
-  kern_return_t = Int;
+  kern_return_t = Int32;
   mach_vm_address_t = UInt64;
   mach_vm_size_t = UInt64;
   vm_offset_t = UInt;
   mach_msg_type_number_t = UInt32;
-  thread_state_flavor_t = Int;
+  thread_state_flavor_t = Int32;
   thread_act_t = mach_port_t;
   task_t = mach_port_t;
   exception_mask_t = UInt32;
-  exception_behavior_t = Int;
+  exception_behavior_t = Int32;
   thread_state_t = Pointer;
 
   {$IFDEF CPUX86_64}
@@ -306,11 +306,11 @@ type
     msgh_remote_port: mach_port_t;
     msgh_local_port: mach_port_t;
     msgh_voucher_port: mach_port_t;
-    msgh_id: Int;
+    msgh_id: Int32;
   end;
 
 { External Mach kernel functions }
-function task_for_pid(target_tport: mach_port_t; pid: Int;
+function task_for_pid(target_tport: mach_port_t; pid: Int32;
   out t: task_t): kern_return_t; cdecl; external 'c';
 function mach_task_self: mach_port_t; cdecl; external 'c';
 
@@ -321,8 +321,8 @@ function mach_vm_write(target_task: task_t; address: mach_vm_address_t;
   data: vm_offset_t; dataCnt: mach_msg_type_number_t): kern_return_t;
   cdecl; external 'c';
 function mach_vm_protect(target_task: task_t; address: mach_vm_address_t;
-  size: mach_vm_size_t; set_maximum: Int;
-  new_protection: Int): kern_return_t; cdecl; external 'c';
+  size: mach_vm_size_t; set_maximum: Int32;
+  new_protection: Int32): kern_return_t; cdecl; external 'c';
 
 function task_threads(target_task: task_t; out act_list: Pointer;
   out act_listCnt: mach_msg_type_number_t): kern_return_t; cdecl; external 'c';
@@ -341,16 +341,16 @@ function thread_resume(target_act: thread_act_t): kern_return_t;
 function task_set_exception_ports(task: task_t; exception_mask: exception_mask_t;
   new_port: mach_port_t; behavior: exception_behavior_t;
   new_flavor: thread_state_flavor_t): kern_return_t; cdecl; external 'c';
-function mach_port_allocate(task: task_t; right: Int;
+function mach_port_allocate(task: task_t; right: Int32;
   out name: mach_port_t): kern_return_t; cdecl; external 'c';
 function mach_port_insert_right(task: task_t; name: mach_port_t;
-  poly: mach_port_t; polyPoly: Int): kern_return_t; cdecl; external 'c';
+  poly: mach_port_t; polyPoly: Int32): kern_return_t; cdecl; external 'c';
 
-function mach_msg(msg: Pointer; option: Int; send_size: UInt32;
+function mach_msg(msg: Pointer; option: Int32; send_size: UInt32;
   rcv_size: UInt32; rcv_name: mach_port_t; timeout: UInt32;
   notify: mach_port_t): kern_return_t; cdecl; external 'c';
 
-function ptrace(request: Int32; pid: Int; addr: Pointer;
+function ptrace(request: Int32; pid: Int32; addr: Pointer;
   data: Int32): Int32; cdecl; external 'c' name 'ptrace';
 
 function c_setpgid(pid: TPid; pgid: TPid): Int32;
@@ -1909,7 +1909,7 @@ const
 
 type
   mach_port_t = UInt32;
-  kern_return_t = Int;
+  kern_return_t = Int32;
   mach_vm_address_t = UInt64;
   mach_vm_size_t = UInt64;
   mach_msg_type_number_t = UInt32;
@@ -1933,21 +1933,21 @@ type
 
   { #pragma pack(4) in mach/vm_region.h }
   vm_region_basic_info_64_t = packed record
-    protection: Int;
-    max_protection: Int;
+    protection: Int32;
+    max_protection: Int32;
     inheritance: UInt32;
     shared: UInt32;
     reserved: UInt32;
     offset: UInt64;
-    behavior: Int;
+    behavior: Int32;
     user_wired_count: UInt16;
     pad: UInt16;
   end;
 
   mach_header_64_t = record
     magic: UInt32;
-    cputype: Int;
-    cpusubtype: Int;
+    cputype: Int32;
+    cpusubtype: Int32;
     filetype: UInt32;
     ncmds: UInt32;
     sizeofcmds: UInt32;
@@ -1963,13 +1963,13 @@ type
     vmsize: UInt64;
     fileoff: UInt64;
     filesize: UInt64;
-    maxprot: Int;
-    initprot: Int;
+    maxprot: Int32;
+    initprot: Int32;
     nsects: UInt32;
     flags: UInt32;
   end;
 
-function task_for_pid(target_tport: mach_port_t; pid: Int;
+function task_for_pid(target_tport: mach_port_t; pid: Int32;
   out t: mach_port_t): kern_return_t; cdecl; external 'c';
 function mach_task_self: mach_port_t; cdecl; external 'c';
 function mach_error_string(error_value: kern_return_t): PChar; cdecl; external 'c';
@@ -1979,31 +1979,31 @@ function mach_vm_read_overwrite(target_task: mach_port_t; address: mach_vm_addre
 function mach_vm_write(target_task: mach_port_t; address: mach_vm_address_t;
   data: UInt; dataCnt: mach_msg_type_number_t): kern_return_t; cdecl; external 'c';
 function mach_vm_protect(target_task: mach_port_t; address: mach_vm_address_t;
-  size: mach_vm_size_t; set_maximum: Int;
-  new_protection: Int): kern_return_t; cdecl; external 'c';
+  size: mach_vm_size_t; set_maximum: Int32;
+  new_protection: Int32): kern_return_t; cdecl; external 'c';
 function mach_vm_region(target_task: mach_port_t; var address: mach_vm_address_t;
-  var size: mach_vm_size_t; flavor: Int; info: Pointer;
+  var size: mach_vm_size_t; flavor: Int32; info: Pointer;
   var infoCnt: mach_msg_type_number_t;
   out object_name: mach_port_t): kern_return_t; cdecl; external 'c';
 function vm_machine_attribute(target_task: mach_port_t; address: UInt;
-  size: UInt; attribute: UInt32; var value: Int): kern_return_t;
+  size: UInt; attribute: UInt32; var value: Int32): kern_return_t;
   cdecl; external 'c';
 function vm_deallocate(target_task: mach_port_t; address: UInt;
   size: UInt): kern_return_t; cdecl; external 'c';
 function task_threads(target_task: mach_port_t; out act_list: Pointer;
   out act_listCnt: mach_msg_type_number_t): kern_return_t; cdecl; external 'c';
-function thread_get_state(target_act: mach_port_t; flavor: Int;
+function thread_get_state(target_act: mach_port_t; flavor: Int32;
   old_state: Pointer;
   var old_stateCnt: mach_msg_type_number_t): kern_return_t; cdecl; external 'c';
-function thread_set_state(target_act: mach_port_t; flavor: Int;
+function thread_set_state(target_act: mach_port_t; flavor: Int32;
   new_state: Pointer;
   new_stateCnt: mach_msg_type_number_t): kern_return_t; cdecl; external 'c';
 function thread_suspend(target_act: mach_port_t): kern_return_t; cdecl; external 'c';
 function thread_resume(target_act: mach_port_t): kern_return_t; cdecl; external 'c';
-function task_info(target_task: mach_port_t; flavor: Int; info: Pointer;
+function task_info(target_task: mach_port_t; flavor: Int32; info: Pointer;
   var count: mach_msg_type_number_t): kern_return_t; cdecl; external 'c';
 function task_resume(target_task: mach_port_t): kern_return_t; cdecl; external 'c';
-function thread_info(target_act: mach_port_t; flavor: Int; info: Pointer;
+function thread_info(target_act: mach_port_t; flavor: Int32; info: Pointer;
   var count: mach_msg_type_number_t): kern_return_t; cdecl; external 'c';
 function mach_port_deallocate(task: mach_port_t;
   name: mach_port_t): kern_return_t; cdecl; external 'c';
@@ -2232,7 +2232,7 @@ const
 
 function TMacOSMachAdapter.TaskSuspendCount: Int;
 var
-  Info: array[0..15] of Int;
+  Info: array[0..15] of Int32;
   Count: mach_msg_type_number_t;
 begin
   Result := 1;
@@ -2266,7 +2266,7 @@ var
   Threads, Sleepers: TThreadPortArray;
   I, Extra, Tries: Int;
   ExcState: arm_exception_state64_t;
-  Info: array[0..15] of Int;
+  Info: array[0..15] of Int32;
   Count: mach_msg_type_number_t;
   Waiting: Boolean;
 begin
@@ -3103,7 +3103,7 @@ var
   Info: vm_region_basic_info_64_t;
   InfoCount: mach_msg_type_number_t;
   ObjName: mach_port_t;
-  CacheVal: Int;
+  CacheVal: Int32;
 begin
   Result := False;
 
