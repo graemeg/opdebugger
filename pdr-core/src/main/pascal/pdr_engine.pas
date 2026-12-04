@@ -102,6 +102,7 @@ type
       none; False when no frame has one. }
     function FirstSourceFrame(out AFrame: TStackFrame): Boolean;
     procedure ApplyPendingBreakpoints;
+    procedure PrepareProcess;
     function LoadSourceFile(const FileName: String): TStringList;
     procedure BuildFrameCache;
     function MakeStackFrame(AIndex: Integer; AAddress: QWord): TStackFrame;
@@ -339,6 +340,14 @@ begin
   FAttachedPID := PID;
   FState := dsPaused;
 
+  { Without this an attached PIE program got no slide (every breakpoint
+    went to its link-time address) and no exception hooks. }
+  if FBinaryPath <> '' then
+  begin
+    PrepareProcess;
+    ApplyPendingBreakpoints;
+  end;
+
   WriteLn(StdErr, '[INFO] Attached to process ', PID);
   Result := True;
 end;
@@ -370,41 +379,14 @@ begin
   Result := True;
 end;
 
-{ Execution control }
-
-function TDebuggerEngine.Run: Boolean;
+{ A process has just come under control (launched or attached): apply the
+  ASLR slide and set the internal breakpoints on the runtime's hooks. }
+procedure TDebuggerEngine.PrepareProcess;
 var
   LoadBase: QWord;
   Slide: QWord;
 begin
-  Result := False;
-  FLastException.IsValid := False;
-  ResetSelectedFrame;
   Slide := 0;
-
-  if FState <> dsIdle then
-  begin
-    WriteLn(StdErr, '[ERROR] Process already running or attached');
-    Exit;
-  end;
-
-  if FBinaryPath = '' then
-  begin
-    WriteLn(StdErr, '[ERROR] No binary loaded. Use LoadProgram first');
-    Exit;
-  end;
-
-  WriteLn(StdErr, '[INFO] Running program: ', FBinaryPath);
-
-  // Launch the program under debugger control
-  if not FProcessController.Launch(FBinaryPath) then
-  begin
-    WriteLn(StdErr, '[ERROR] Failed to launch program');
-    Exit;
-  end;
-
-  FState := dsPaused;
-
   { Compute ASLR/PIE slide for position-independent executables.
     ET_DYN (type=3) indicates a PIE binary whose link-time addresses
     are relative; all OPDF addresses are adjusted by the runtime load base.
@@ -469,6 +451,40 @@ begin
       WriteLn(StdErr, '[DEBUG] no raise hook (_Raise or fpc_raiseexception) — exception catching disabled');
   end;
 
+end;
+
+{ Execution control }
+
+function TDebuggerEngine.Run: Boolean;
+begin
+  Result := False;
+  FLastException.IsValid := False;
+  ResetSelectedFrame;
+
+  if FState <> dsIdle then
+  begin
+    WriteLn(StdErr, '[ERROR] Process already running or attached');
+    Exit;
+  end;
+
+  if FBinaryPath = '' then
+  begin
+    WriteLn(StdErr, '[ERROR] No binary loaded. Use LoadProgram first');
+    Exit;
+  end;
+
+  WriteLn(StdErr, '[INFO] Running program: ', FBinaryPath);
+
+  // Launch the program under debugger control
+  if not FProcessController.Launch(FBinaryPath) then
+  begin
+    WriteLn(StdErr, '[ERROR] Failed to launch program');
+    Exit;
+  end;
+
+  FState := dsPaused;
+
+  PrepareProcess;
   ApplyPendingBreakpoints;
 
   WriteLn(StdErr, '[INFO] Program started and paused at entry point');
