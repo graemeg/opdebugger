@@ -1236,7 +1236,7 @@ end;
 function TDebuggerEngine.ForceReturn(ReturnValue: Int64; HasValue: Boolean): Boolean;
 var
   Regs: TRegisters;
-  SavedRBP, ReturnAddr: UInt64;
+  ReturnAddr: UInt64;
   CurrentLine: TLineInfo;
 begin
   Result := False;
@@ -1264,9 +1264,11 @@ begin
     Exit;
   end;
 
+  { the caller's frame, which PopFrame has made current }
+  ReturnAddr := Regs.PC;
   if gVerbose then
-    WriteLn(StdErr, '[DEBUG] ForceReturn: RIP=0x', IntToHex(ReturnAddr, 1),
-            ' RBP=0x', IntToHex(SavedRBP, 1));
+    WriteLn(StdErr, '[DEBUG] ForceReturn: PC=0x', IntToHex(ReturnAddr, 1),
+            ' FP=0x', IntToHex(FArchAdapter.GetFramePointer(Regs), 1));
 
   if FDebugInfoReader.FindLineByAddress(ReturnAddr, CurrentLine) then
     WriteLn('[INFO] Returned to: ', CurrentLine.FileName, ':', CurrentLine.LineNumber)
