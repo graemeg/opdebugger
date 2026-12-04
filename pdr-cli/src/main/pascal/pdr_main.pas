@@ -9,16 +9,14 @@
 }
 program pdr_main;
 
-{$mode objfpc}{$H+}
-
 uses
-  Classes, SysUtils,
+  Classes, SysUtils, StrUtils, Generics.Collections,
   opdf_types, pdr_ports, pdr_engine, pdr_typesys, pdr_symbols,
   pdr_platform, pdr_arch_adapters, pdr_opdf_adapter;
 
 const
-  PDR_VERSION = {$I version.inc};
-  PDR_BUILD_DATE = {$I %DATE%};
+  PDR_VERSION = {$EMBEDSTR '../../../target/version.inc'};
+  PDR_BUILD_DATE = {$EMBEDSTR '../../../target/build-date.inc'};
 
 type
   { CLI Debugger - Simple REPL interface }
@@ -46,7 +44,7 @@ type
       commands, rather than falling through to stdin.  Empty in interactive /
       piped-stdin mode, where NextInputLine reads stdin directly. }
     FInputLines: TStringArray;
-    FInputPos: Integer;
+    FInputPos: Int;
 
     function NextInputLine(out ALine: String): Boolean;
 
@@ -69,21 +67,21 @@ type
 
 constructor TCLIDebugger.Create;
 begin
-  inherited Create;
+  inherited Create();
   FRunning := True;
 end;
 
 destructor TCLIDebugger.Destroy;
 begin
-  FEngine.Free;
-  inherited Destroy;
+  FEngine.Free();
+  inherited Destroy();
 end;
 
 procedure PrintCommandHelp; forward;
 
 procedure TCLIDebugger.PrintHelp;
 begin
-  PrintCommandHelp;
+  PrintCommandHelp();
 end;
 
 procedure PrintCommandHelp;
@@ -143,15 +141,15 @@ begin
   WriteLn('  verbose [on|off] - Enable/disable diagnostic output (default: off)');
   WriteLn('  help, h        - Show this help');
   WriteLn('  quit, q        - Exit debugger');
-  WriteLn;
+  WriteLn();
 end;
 
 procedure TCLIDebugger.PrintDisplayList;
 var
   DisplayVals: TVariableValueArray;
-  I: Integer;
+  I: Int;
 begin
-  DisplayVals := FEngine.EvaluateDisplayList;
+  DisplayVals := FEngine.EvaluateDisplayList();
   for I := 0 to High(DisplayVals) do
     WriteLn(DisplayVals[I].Name, ' = ', DisplayVals[I].Value);
 end;
@@ -183,14 +181,14 @@ end;
 procedure TCLIDebugger.RunBreakpointCommands;
 var
   Cmds: TStringArray;
-  I: Integer;
+  I: Int;
 begin
-  if FEngine.GetState <> dsPaused then
+  if FEngine.GetState() <> dsPaused then
     Exit;
-  Cmds := FEngine.GetHitBreakpointCommands;
+  Cmds := FEngine.GetHitBreakpointCommands();
   for I := 0 to High(Cmds) do
   begin
-    if FEngine.GetState <> dsPaused then
+    if FEngine.GetState() <> dsPaused then
       Break;
     ProcessCommand(Cmds[I]);
   end;
@@ -199,19 +197,19 @@ end;
 function TCLIDebugger.HandleListCommand(const Parts: TStringArray): TStringArray;
 var
   LineInfo: TLineInfo;
-  ColonPos: Integer;
+  ColonPos: Int;
   FileName: String;
-  LineNum: Integer;
-  CurrentAddr: QWord;
+  LineNum: Int;
+  CurrentAddr: UInt64;
 begin
   SetLength(Result, 0);
   if Length(Parts) > 1 then
   begin
     ColonPos := Pos(':', Parts[1]);
-    if ColonPos > 0 then
+    if ColonPos >= 0 then
     begin
-      FileName := Copy(Parts[1], 1, ColonPos - 1);
-      if not TryStrToInt(Copy(Parts[1], ColonPos + 1, Length(Parts[1])), LineNum) then
+      FileName := Copy(Parts[1], 0, ColonPos);
+      if not TryStrToInt64(Copy(Parts[1], ColonPos + 1, Length(Parts[1])), LineNum) then
       begin
         SetLength(Result, 1);
         Result[0] := '[ERROR] Invalid line number: ' + Copy(Parts[1], ColonPos + 1, Length(Parts[1]));
@@ -234,7 +232,7 @@ begin
       Exit;
     end;
 
-    CurrentAddr := FEngine.GetSelectedFrameRIP;
+    CurrentAddr := FEngine.GetSelectedFrameRIP();
     if CurrentAddr = 0 then
     begin
       SetLength(Result, 1);
@@ -262,22 +260,22 @@ end;
 function TryParseSlice(const Expr: String; out VarName: String;
                        out LowIdx, HighIdx: Int64): Boolean;
 var
-  BracketOpen, BracketClose, DotDotPos: Integer;
+  BracketOpen, BracketClose, DotDotPos: Int;
   IndexStr: String;
 begin
   Result := False;
   BracketOpen  := Pos('[', Expr);
   BracketClose := Pos(']', Expr);
-  if (BracketOpen = 0) or (BracketClose = 0) or (BracketClose < BracketOpen) then
+  if (BracketOpen < 0) or (BracketClose < 0) or (BracketClose < BracketOpen) then
     Exit;
 
   IndexStr := Copy(Expr, BracketOpen + 1, BracketClose - BracketOpen - 1);
 
-  VarName := Copy(Expr, 1, BracketOpen - 1);
+  VarName := Copy(Expr, 0, BracketOpen);
   if VarName = '' then Exit;
 
   DotDotPos := Pos('..', IndexStr);
-  if DotDotPos = 0 then
+  if DotDotPos < 0 then
   begin
     { Single index: VarName[N] → treat as VarName[N..N] }
     if not TryStrToInt64(Trim(IndexStr), LowIdx) then Exit;
@@ -285,7 +283,7 @@ begin
   end
   else
   begin
-    if not TryStrToInt64(Trim(Copy(IndexStr, 1, DotDotPos - 1)), LowIdx) then Exit;
+    if not TryStrToInt64(Trim(Copy(IndexStr, 0, DotDotPos)), LowIdx) then Exit;
     if not TryStrToInt64(Trim(Copy(IndexStr, DotDotPos + 2, Length(IndexStr))), HighIdx) then Exit;
   end;
 
@@ -305,22 +303,15 @@ begin
     Result := True;
     Exit;
   end;
-  if EOF then
-  begin
-    ALine := '';
-    Result := False;
-    Exit;
-  end;
-  ReadLn(ALine);
-  Result := True;
+  Result := ReadLn(ALine);
 end;
 
 function TCLIDebugger.ExecuteScript(const Filename: String): Boolean;
 var
-  ScriptFile: TextFile;
+  ScriptLines: TList<String>;
   Line: String;
   SavedLines: TStringArray;
-  SavedPos: Integer;
+  SavedPos: Int;
 begin
   Result := True;
   if not FileExists(Filename) then
@@ -339,24 +330,18 @@ begin
   SetLength(FInputLines, 0);
   FInputPos := 0;
 
-  AssignFile(ScriptFile, Filename);
-  Reset(ScriptFile);
-  try
-    while not EOF(ScriptFile) do
-    begin
-      ReadLn(ScriptFile, Line);
-      SetLength(FInputLines, Length(FInputLines) + 1);
-      FInputLines[High(FInputLines)] := Line;
-    end;
-  finally
-    CloseFile(ScriptFile);
+  ScriptLines := SplitLines(ReadFile(Filename));
+  for Line in ScriptLines do
+  begin
+    SetLength(FInputLines, Length(FInputLines) + 1);
+    FInputLines[High(FInputLines)] := Line;
   end;
 
   try
     while NextInputLine(Line) do
     begin
       Line := Trim(Line);
-      if (Line = '') or (Line[1] = '#') then
+      if (Line = '') or (Line[0] = Ord('#')) then
         Continue;
       if not FNonInteractive then
         WriteLn('(pdr) ', Line);
@@ -372,15 +357,43 @@ begin
   end;
 end;
 
+{ The words of S: the runs between spaces and tabs, empty ones dropped }
+function SplitWords(const S: String): TStringArray;
+var
+  I, Start: Int;
+  B: Byte;
+begin
+  SetLength(Result, 0);
+  Start := -1;
+  for I := 0 to Length(S) do
+  begin
+    if I < Length(S) then
+      B := OrdAt(S, I)
+    else
+      B := 32;
+    if (B = 32) or (B = 9) then
+    begin
+      if Start >= 0 then
+      begin
+        SetLength(Result, Length(Result) + 1);
+        Result[High(Result)] := Copy(S, Start, I - Start);
+        Start := -1;
+      end;
+    end
+    else if Start < 0 then
+      Start := I;
+  end;
+end;
+
 function TCLIDebugger.ProcessCommand(const CmdLine: String): Boolean;
 var
   Parts: TStringArray;
   Cmd: String;
   VarValue: TVariableValue;
-  PID: Integer;
+  PID: Int;
   BpHandle: TBreakpointHandle;
-  BpNum: Integer;
-  Limit: Integer;
+  BpNum: Int;
+  Limit: Int;
   CallStack: TStringArray;
   LocalVars: TVariableValueArray;
   SliceResult: TVariableValueArray;
@@ -390,9 +403,9 @@ var
   RegLines: TStringArray;
   LineInfo: TLineInfo;
   LineEntries: TLineInfoArray;
-  CurrentAddr: QWord;
+  CurrentAddr: UInt64;
   FoundNextLine: Boolean;
-  I: Integer;
+  I: Int;
   CmdList: TStringArray;
   Line: String;
 begin
@@ -401,7 +414,7 @@ begin
   if Trim(CmdLine) = '' then
     Exit;
 
-  Parts := CmdLine.Split([' ', #9], TStringSplitOptions.ExcludeEmpty);
+  Parts := SplitWords(CmdLine);
   if Length(Parts) = 0 then
     Exit;
 
@@ -409,7 +422,7 @@ begin
 
   case Cmd of
     'help', 'h', '?':
-      PrintHelp;
+      PrintHelp();
 
     'quit', 'q', 'exit':
       begin
@@ -420,8 +433,8 @@ begin
 
     'run', 'r':
       begin
-        FEngine.Run;
-        PrintExceptionInfo;
+        FEngine.Run();
+        PrintExceptionInfo();
       end;
 
     'args':
@@ -438,7 +451,7 @@ begin
         begin
           WriteLn(StdErr, '[INFO] Usage: args <argument> [<argument> ...]');
           if Length(FCommandLineArgs) > 0 then
-            WriteLn(StdErr, '[INFO] Current arguments: ', String.Join(' ', FCommandLineArgs))
+            WriteLn(StdErr, '[INFO] Current arguments: ', JoinStr(' ', FCommandLineArgs))
           else
             WriteLn(StdErr, '[INFO] No arguments set');
         end;
@@ -452,7 +465,7 @@ begin
           Exit;
         end;
 
-        if not TryStrToInt(Parts[1], PID) then
+        if not TryStrToInt64(Parts[1], PID) then
         begin
           WriteLn(StdErr, '[ERROR] Invalid PID: ', Parts[1]);
           Exit;
@@ -462,35 +475,35 @@ begin
       end;
 
     'detach':
-      FEngine.Detach;
+      FEngine.Detach();
 
     'continue', 'c':
       begin
-        FEngine.Resume;
-        PrintExceptionInfo;
-        PrintDisplayList;
-        RunBreakpointCommands;
+        FEngine.Resume();
+        PrintExceptionInfo();
+        PrintDisplayList();
+        RunBreakpointCommands();
       end;
 
     'next', 'n':
       begin
-        FEngine.StepLine;
-        PrintExceptionInfo;
-        PrintDisplayList;
+        FEngine.StepLine();
+        PrintExceptionInfo();
+        PrintDisplayList();
       end;
 
     'step', 's':
       begin
-        FEngine.StepInto;
-        PrintExceptionInfo;
-        PrintDisplayList;
+        FEngine.StepInto();
+        PrintExceptionInfo();
+        PrintDisplayList();
       end;
 
     'finish', 'fin':
       begin
-        FEngine.StepOut;
-        PrintExceptionInfo;
-        PrintDisplayList;
+        FEngine.StepOut();
+        PrintExceptionInfo();
+        PrintDisplayList();
       end;
 
     'until', 'u':
@@ -501,16 +514,16 @@ begin
           if BpHandle >= 0 then
           begin
             FEngine.SetTemporary(BpHandle);
-            FEngine.Resume;
-            PrintExceptionInfo;
-            PrintDisplayList;
-            RunBreakpointCommands;
+            FEngine.Resume();
+            PrintExceptionInfo();
+            PrintDisplayList();
+            RunBreakpointCommands();
           end;
         end
         else
         begin
           { No argument: continue until past current line }
-          CurrentAddr := FEngine.GetSelectedFrameRIP;
+          CurrentAddr := FEngine.GetSelectedFrameRIP();
           if (CurrentAddr <> 0) and
              FDebugInfoReader.FindLineByAddress(CurrentAddr, LineInfo) then
           begin
@@ -525,10 +538,10 @@ begin
                 if BpHandle >= 0 then
                 begin
                   FEngine.SetTemporary(BpHandle);
-                  FEngine.Resume;
-                  PrintExceptionInfo;
-                  PrintDisplayList;
-                  RunBreakpointCommands;
+                  FEngine.Resume();
+                  PrintExceptionInfo();
+                  PrintDisplayList();
+                  RunBreakpointCommands();
                   FoundNextLine := True;
                 end;
                 Break;
@@ -543,10 +556,10 @@ begin
       end;
 
     'up':
-      FEngine.FrameUp;
+      FEngine.FrameUp();
 
     'down':
-      FEngine.FrameDown;
+      FEngine.FrameDown();
 
     'frame':
       begin
@@ -555,7 +568,7 @@ begin
           WriteLn(StdErr, '[ERROR] Usage: frame <number>');
           Exit;
         end;
-        if not TryStrToInt(Parts[1], BpNum) then
+        if not TryStrToInt64(Parts[1], BpNum) then
         begin
           WriteLn(StdErr, '[ERROR] Invalid frame number: ', Parts[1]);
           Exit;
@@ -571,11 +584,13 @@ begin
           Exit;
         end;
 
-        { Reconstruct full expression: everything after the command word }
-        I := Length(Parts[0]) + 1;
-        while (I <= Length(CmdLine)) and (CmdLine[I] in [' ', #9]) do
+        { Reconstruct full expression: everything after the command word
+          (which a typed line may indent) }
+        I := Pos(Parts[0], CmdLine) + Length(Parts[0]);
+        while (I < Length(CmdLine)) and
+              ((OrdAt(CmdLine, I) = 32) or (OrdAt(CmdLine, I) = 9)) do
           Inc(I);
-        VarValue.Name := Copy(CmdLine, I, Length(CmdLine) - I + 1);
+        VarValue.Name := Copy(CmdLine, I, Length(CmdLine) - I);
 
         { Check for array slice notation: VarName[N..M] }
         if TryParseSlice(VarValue.Name, SliceVarName, SliceLow, SliceHigh) then
@@ -628,19 +643,19 @@ begin
            (LowerCase(Parts[2]) = 'if') then
         begin
           if (Length(Parts[3]) > 6) and
-             (LowerCase(Copy(Parts[3], 1, 6)) = 'count=') then
+             (LowerCase(Copy(Parts[3], 0, 6)) = 'count=') then
           begin
-            if TryStrToInt(Copy(Parts[3], 7, Length(Parts[3])), BpNum) and
+            if TryStrToInt64(Copy(Parts[3], 6, Length(Parts[3])), BpNum) and
                (BpNum > 0) then
               FEngine.SetBreakpointCondition(BpHandle, bctHitCount, BpNum)
             else
-              WriteLn(StdErr, '[ERROR] Invalid hit count: ', Copy(Parts[3], 7, Length(Parts[3])));
+              WriteLn(StdErr, '[ERROR] Invalid hit count: ', Copy(Parts[3], 6, Length(Parts[3])));
           end
           else
           begin
             { Expression condition: extract everything after 'if' from CmdLine }
             I := Pos(' if ', LowerCase(CmdLine));
-            if I > 0 then
+            if I >= 0 then
               FEngine.SetBreakpointExprCondition(BpHandle,
                 Trim(Copy(CmdLine, I + 4, Length(CmdLine))));
           end;
@@ -654,7 +669,7 @@ begin
           WriteLn(StdErr, '[ERROR] Usage: enable <breakpoint_number>');
           Exit;
         end;
-        if not TryStrToInt(Parts[1], BpNum) then
+        if not TryStrToInt64(Parts[1], BpNum) then
         begin
           WriteLn(StdErr, '[ERROR] Invalid breakpoint number: ', Parts[1]);
           Exit;
@@ -669,7 +684,7 @@ begin
           WriteLn(StdErr, '[ERROR] Usage: disable <breakpoint_number>');
           Exit;
         end;
-        if not TryStrToInt(Parts[1], BpNum) then
+        if not TryStrToInt64(Parts[1], BpNum) then
         begin
           WriteLn(StdErr, '[ERROR] Invalid breakpoint number: ', Parts[1]);
           Exit;
@@ -685,7 +700,7 @@ begin
           Exit;
         end;
 
-        if not TryStrToInt(Parts[1], BpNum) then
+        if not TryStrToInt64(Parts[1], BpNum) then
         begin
           WriteLn(StdErr, '[ERROR] Invalid breakpoint number: ', Parts[1]);
           Exit;
@@ -703,7 +718,7 @@ begin
           Exit;
         end;
 
-        if not TryStrToInt(Parts[1], BpNum) then
+        if not TryStrToInt64(Parts[1], BpNum) then
         begin
           WriteLn(StdErr, '[ERROR] Invalid breakpoint number: ', Parts[1]);
           Exit;
@@ -712,19 +727,19 @@ begin
         if Length(Parts) >= 3 then
         begin
           if (Length(Parts[2]) > 6) and
-             (LowerCase(Copy(Parts[2], 1, 6)) = 'count=') then
+             (LowerCase(Copy(Parts[2], 0, 6)) = 'count=') then
           begin
-            if TryStrToInt(Copy(Parts[2], 7, Length(Parts[2])), Limit) and
+            if TryStrToInt64(Copy(Parts[2], 6, Length(Parts[2])), Limit) and
                (Limit > 0) then
               FEngine.SetBreakpointCondition(BpNum, bctHitCount, Limit)
             else
-              WriteLn(StdErr, '[ERROR] Invalid hit count: ', Copy(Parts[2], 7, Length(Parts[2])));
+              WriteLn(StdErr, '[ERROR] Invalid hit count: ', Copy(Parts[2], 6, Length(Parts[2])));
           end
           else
           begin
             { Expression condition: everything after bp-num }
             I := Pos(Parts[1], CmdLine);
-            if I > 0 then
+            if I >= 0 then
             begin
               I := I + Length(Parts[1]);
               FEngine.SetBreakpointExprCondition(BpNum,
@@ -747,7 +762,7 @@ begin
           Exit;
         end;
 
-        if not TryStrToInt(Parts[1], BpNum) then
+        if not TryStrToInt64(Parts[1], BpNum) then
         begin
           WriteLn(StdErr, '[ERROR] Invalid breakpoint number: ', Parts[1]);
           Exit;
@@ -780,7 +795,7 @@ begin
             (LowerCase(Parts[1]) = 'break') or
             (LowerCase(Parts[1]) = 'b')) then
         begin
-          CallStack := FEngine.GetBreakpointList;
+          CallStack := FEngine.GetBreakpointList();
           if Length(CallStack) = 0 then
             WriteLn(StdErr, '[INFO] No breakpoints set')
           else
@@ -793,7 +808,7 @@ begin
         else if (Length(Parts) >= 2) and
                 (LowerCase(Parts[1]) = 'display') then
         begin
-          CallStack := FEngine.GetDisplayList;
+          CallStack := FEngine.GetDisplayList();
           if Length(CallStack) = 0 then
             WriteLn(StdErr, '[INFO] No display expressions set')
           else
@@ -808,7 +823,7 @@ begin
                  (LowerCase(Parts[1]) = 'watch') or
                  (LowerCase(Parts[1]) = 'w')) then
         begin
-          CallStack := FEngine.GetWatchpointList;
+          CallStack := FEngine.GetWatchpointList();
           if Length(CallStack) = 0 then
             WriteLn(StdErr, '[INFO] No watchpoints set')
           else
@@ -848,7 +863,7 @@ begin
         { Parse optional limit parameter }
         if Length(Parts) > 1 then
         begin
-          if not TryStrToInt(Parts[1], Limit) or (Limit < 0) then
+          if not TryStrToInt64(Parts[1], Limit) or (Limit < 0) then
           begin
             WriteLn(StdErr, '[ERROR] Invalid limit: ', Parts[1]);
             WriteLn(StdErr, '[INFO] Usage: callstack [n] where n >= 0 (0 = no limit)');
@@ -875,9 +890,9 @@ begin
       begin
         { 'locals scoped' includes enclosing scope variables (nested procedures) }
         if (Length(Parts) > 1) and (LowerCase(Parts[1]) = 'scoped') then
-          LocalVars := FEngine.GetLocalVariablesWithParents
+          LocalVars := FEngine.GetLocalVariablesWithParents()
         else
-          LocalVars := FEngine.GetLocalVariables;
+          LocalVars := FEngine.GetLocalVariables();
 
         if Length(LocalVars) = 0 then
           WriteLn(StdErr, '[INFO] No local variables in current scope')
@@ -893,7 +908,7 @@ begin
 
     'globals', 'gl':
       begin
-        LocalVars := FEngine.GetGlobalVariables;
+        LocalVars := FEngine.GetGlobalVariables();
         if Length(LocalVars) = 0 then
           WriteLn(StdErr, '[INFO] No global variables found')
         else
@@ -969,7 +984,7 @@ begin
         if Length(Parts) >= 2 then
           FEngine.RemoveDisplay(Parts[1])
         else
-          FEngine.ClearDisplay;
+          FEngine.ClearDisplay();
       end;
 
     'watch':
@@ -1074,7 +1089,7 @@ procedure TCLIDebugger.Run(const BinaryPath: String; const Args: array of String
   const ExCommands: array of String; const SourceFiles: array of String);
 var
   CmdLine: String;
-  I: Integer;
+  I: Int;
 begin
   { Batch mode, or a --source script driving the session, is non-interactive:
     suppress banner and prompt so captured output is just command results. }
@@ -1084,7 +1099,7 @@ begin
   begin
     WriteLn('PDR (Pascal Debug Reference) ', PDR_VERSION);
     WriteLn('Copyright (c) 2025-2026 Graeme Geldenhuys');
-    WriteLn;
+    WriteLn();
   end;
 
   // Store command-line arguments
@@ -1096,7 +1111,7 @@ begin
 
   // Create the OS adapter, and the architecture adapter for the CPU it reports
   FProcessController := CreatePlatformController(not StdInIsTerminal());
-  FDebugInfoReader := TOPDFReaderAdapter.Create;
+  FDebugInfoReader := TOPDFReaderAdapter.Create();
   FArchAdapter := CreateArchAdapter(FProcessController.GetCpuArch(), FProcessController);
 
   // Create debugger engine
@@ -1114,11 +1129,11 @@ begin
   begin
     FEngine.SetCommandLineArgs(FCommandLineArgs);
     if not FQuiet then
-      WriteLn(StdErr, '[INFO] Command-line arguments set: ', String.Join(' ', FCommandLineArgs));
+      WriteLn(StdErr, '[INFO] Command-line arguments set: ', JoinStr(' ', FCommandLineArgs));
   end;
 
   if not (FQuiet or FNonInteractive) then
-    WriteLn;
+    WriteLn();
 
   // Only auto-run if arguments were provided at CLI startup
   // Otherwise, let user set them via 'args' command before 'run'
@@ -1126,7 +1141,7 @@ begin
   begin
     if not FQuiet then
       WriteLn(StdErr, '[INFO] Starting program...');
-    if not FEngine.Run then
+    if not FEngine.Run() then
     begin
       WriteLn(StdErr, '[ERROR] Failed to start program');
       Halt(1);
@@ -1166,16 +1181,18 @@ begin
 
   if not (FQuiet or FNonInteractive) then
   begin
-    WriteLn;
+    WriteLn();
     WriteLn('Type "help" for available commands');
-    WriteLn;
+    WriteLn();
   end;
 
   // REPL loop
   while FRunning do
   begin
     Write('(pdr) ');
-    ReadLn(CmdLine);
+    { the end of input (Ctrl+D, a closed pipe) ends the session as quit does }
+    if not ReadLn(CmdLine) then
+      CmdLine := 'quit';
     ProcessCommand(CmdLine);
   end;
 end;
@@ -1184,7 +1201,7 @@ end;
 var
   BinaryPath: String;
   CLI: TCLIDebugger;
-  I, BinaryArgIdx: Integer;
+  I, BinaryArgIdx: Int;
   Args: array of String;
   ExCommands: array of String;
   SourceFiles: array of String;
@@ -1195,17 +1212,17 @@ begin
 
   { Parse options — consume flags until we hit the first non-flag argument (binary path) }
   I := 1;
-  while I <= ParamCount do
+  while I <= ParamCount() do
   begin
     if (ParamStr(I) = '--help') or (ParamStr(I) = '-h') then
     begin
-      I := ParamCount + 2;
+      I := ParamCount() + 2;
       Break;
     end;
 
     if ParamStr(I) = '--help-commands' then
     begin
-      PrintCommandHelp;
+      PrintCommandHelp();
       Halt(0);
     end;
 
@@ -1240,7 +1257,7 @@ begin
 
     if ParamStr(I) = '-ex' then
     begin
-      if I + 1 <= ParamCount then
+      if I + 1 <= ParamCount() then
       begin
         SetLength(ExCommands, Length(ExCommands) + 1);
         ExCommands[High(ExCommands)] := ParamStr(I + 1);
@@ -1256,7 +1273,7 @@ begin
 
     if ParamStr(I) = '--source' then
     begin
-      if I + 1 <= ParamCount then
+      if I + 1 <= ParamCount() then
       begin
         SetLength(SourceFiles, Length(SourceFiles) + 1);
         SourceFiles[High(SourceFiles)] := ParamStr(I + 1);
@@ -1274,12 +1291,12 @@ begin
   end;
 
   { I now points at the binary path (or past ParamCount if no binary given) }
-  if I > ParamCount then
+  if I > ParamCount() then
   begin
     WriteLn('Usage: pdr [options] <binary> [<argument> ...]');
-    WriteLn;
+    WriteLn();
     WriteLn('Debug an Object Pascal program using OPDF debug information.');
-    WriteLn;
+    WriteLn();
     WriteLn('Options:');
     WriteLn('  --help, -h         - Show this help and exit');
     WriteLn('  --help-commands    - Show debugger REPL commands and exit');
@@ -1289,18 +1306,18 @@ begin
     WriteLn('  --batch            - Execute -ex commands and quit');
     WriteLn('  -ex <command>      - Execute command (may be repeated)');
     WriteLn('  --source <file>    - Execute commands from file');
-    WriteLn;
+    WriteLn();
     WriteLn('Arguments:');
     WriteLn('  <binary>           - Path to the binary to debug');
     WriteLn('  <argument>         - Command-line arguments to pass to the program');
-    WriteLn;
+    WriteLn();
     WriteLn('Examples:');
     WriteLn('  pdr ./myprogram');
     WriteLn('  pdr --verbose ./myprogram');
     WriteLn('  pdr ./myprogram arg1 arg2 arg3');
     WriteLn('  pdr --batch -ex "break main.pas:10" -ex "run" -ex "print x" ./myprogram');
     WriteLn('  pdr --source debug_script.pdr ./myprogram');
-    if I > ParamCount + 1 then
+    if I > ParamCount() + 1 then
       Halt(0)
     else
       Halt(1);
@@ -1316,19 +1333,19 @@ begin
   end;
 
   { Collect command-line arguments (all parameters after the binary path) }
-  if ParamCount > BinaryArgIdx then
+  if ParamCount() > BinaryArgIdx then
   begin
-    SetLength(Args, ParamCount - BinaryArgIdx);
-    for I := BinaryArgIdx + 1 to ParamCount do
+    SetLength(Args, ParamCount() - BinaryArgIdx);
+    for I := BinaryArgIdx + 1 to ParamCount() do
       Args[I - BinaryArgIdx - 1] := ParamStr(I);
   end;
 
-  CLI := TCLIDebugger.Create;
+  CLI := TCLIDebugger.Create();
   try
     CLI.FQuiet := Quiet;
     CLI.FBatch := Batch;
     CLI.Run(BinaryPath, Args, ExCommands, SourceFiles);
   finally
-    CLI.Free;
+    CLI.Free();
   end;
 end.

@@ -38,7 +38,7 @@ NC='\033[0m'
 PASSED=0
 FAILED=0
 
-PDR_BIN="$PROJECT_ROOT/pdr-cli/target/pdr"
+PDR_BIN="${PDR_BIN:-$PROJECT_ROOT/pdr-cli/target/pdr}"
 BLAISE="${BLAISE:-$BLAISE_ROOT/compiler/target/blaise}"
 STDLIB_UNITS="$BLAISE_ROOT/stdlib/src/main/pascal"
 
