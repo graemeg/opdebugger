@@ -37,7 +37,7 @@ type
     Active: Boolean;
   end;
 
-  TWindowsDebugAdapter = class(TInterfacedObject, IProcessController)
+  TWindowsDebugAdapter = class(TObject, IProcessController)
   private
     FProcessInfo: TProcessInformation;
     FAttached: Boolean;
@@ -62,10 +62,12 @@ type
     function Launch(const BinaryPath: String): Boolean;
     function Attach(PID: Integer): Boolean;
     function Detach: Boolean;
-    function Continue: Boolean;
+    function Resume: Boolean;
     function Step: Boolean;
     function ReadMemory(Address: QWord; Size: Cardinal; out Buffer): Boolean;
     function WriteMemory(Address: QWord; Size: Cardinal; const Buffer): Boolean;
+    function GetCpuArch(): TCpuArch;
+    function KillProcess(): Boolean;
     function GetRegisters(out Regs: TRegisters): Boolean;
     function SetRegisters(const Regs: TRegisters): Boolean;
     function SetBreakpoint(Address: QWord): Boolean;
@@ -440,7 +442,7 @@ begin
   Result := True;
 end;
 
-function TWindowsDebugAdapter.Continue: Boolean;
+function TWindowsDebugAdapter.Resume: Boolean;
 var
   DebugEvent: TDebugEvent;
   ContinueStatus: DWORD;
@@ -696,6 +698,33 @@ begin
   Result := True;
 end;
 
+
+{ The debuggee runs natively, so its instruction set is the one this adapter
+  is built for }
+function TWindowsDebugAdapter.GetCpuArch(): TCpuArch;
+begin
+  {$IFDEF CPUX86_64}
+  Result := caX86_64;
+  {$ENDIF}
+  {$IFDEF CPUI386}
+  Result := caI386;
+  {$ENDIF}
+  {$IFDEF CPUAARCH64}
+  Result := caAArch64;
+  {$ENDIF}
+  {$IFDEF CPUARM}
+  Result := caARM;
+  {$ENDIF}
+end;
+
+{ End the debuggee }
+function TWindowsDebugAdapter.KillProcess(): Boolean;
+begin
+  Result := FProcessHandle <> 0;
+  if Result then
+    Result := TerminateProcess(FProcessHandle, 1);
+end;
+
 function TWindowsDebugAdapter.GetRegisters(out Regs: TRegisters): Boolean;
 var
   Ctx: TWinContext;
@@ -718,37 +747,37 @@ begin
   end;
 
   {$IFDEF CPUX86_64}
-  Regs.RAX := Ctx.Rax;
-  Regs.RBX := Ctx.Rbx;
-  Regs.RCX := Ctx.Rcx;
-  Regs.RDX := Ctx.Rdx;
-  Regs.RSI := Ctx.Rsi;
-  Regs.RDI := Ctx.Rdi;
-  Regs.RBP := Ctx.Rbp;
-  Regs.RSP := Ctx.Rsp;
-  Regs.R8 := Ctx.R8;
-  Regs.R9 := Ctx.R9;
-  Regs.R10 := Ctx.R10;
-  Regs.R11 := Ctx.R11;
-  Regs.R12 := Ctx.R12;
-  Regs.R13 := Ctx.R13;
-  Regs.R14 := Ctx.R14;
-  Regs.R15 := Ctx.R15;
-  Regs.RIP := Ctx.Rip;
-  Regs.RFLAGS := Ctx.EFlags;
+  Regs.R[X86_RAX] := Ctx.Rax;
+  Regs.R[X86_RBX] := Ctx.Rbx;
+  Regs.R[X86_RCX] := Ctx.Rcx;
+  Regs.R[X86_RDX] := Ctx.Rdx;
+  Regs.R[X86_RSI] := Ctx.Rsi;
+  Regs.R[X86_RDI] := Ctx.Rdi;
+  Regs.R[X86_RBP] := Ctx.Rbp;
+  Regs.SP := Ctx.Rsp;
+  Regs.R[X86_R8] := Ctx.R[X86_R8];
+  Regs.R[X86_R9] := Ctx.R[X86_R9];
+  Regs.R[X86_R10] := Ctx.R[X86_R10];
+  Regs.R[X86_R11] := Ctx.R[X86_R11];
+  Regs.R[X86_R12] := Ctx.R[X86_R12];
+  Regs.R[X86_R13] := Ctx.R[X86_R13];
+  Regs.R[X86_R14] := Ctx.R[X86_R14];
+  Regs.R[X86_R15] := Ctx.R[X86_R15];
+  Regs.PC := Ctx.Rip;
+  Regs.Flags := Ctx.EFlags;
   {$ENDIF}
 
   {$IFDEF CPUI386}
-  Regs.EAX := Ctx.Eax;
-  Regs.EBX := Ctx.Ebx;
-  Regs.ECX := Ctx.Ecx;
-  Regs.EDX := Ctx.Edx;
-  Regs.ESI := Ctx.Esi;
-  Regs.EDI := Ctx.Edi;
-  Regs.EBP := Ctx.Ebp;
-  Regs.ESP := Ctx.Esp;
-  Regs.EIP := Ctx.Eip;
-  Regs.EFLAGS := Ctx.EFlags;
+  Regs.R[I386_EAX] := Ctx.Eax;
+  Regs.R[I386_EBX] := Ctx.Ebx;
+  Regs.R[I386_ECX] := Ctx.Ecx;
+  Regs.R[I386_EDX] := Ctx.Edx;
+  Regs.R[I386_ESI] := Ctx.Esi;
+  Regs.R[I386_EDI] := Ctx.Edi;
+  Regs.R[I386_EBP] := Ctx.Ebp;
+  Regs.SP := Ctx.Esp;
+  Regs.PC := Ctx.Eip;
+  Regs.Flags := Ctx.EFlags;
   {$ENDIF}
 
   Result := True;
@@ -777,37 +806,37 @@ begin
   end;
 
   {$IFDEF CPUX86_64}
-  Ctx.Rax := Regs.RAX;
-  Ctx.Rbx := Regs.RBX;
-  Ctx.Rcx := Regs.RCX;
-  Ctx.Rdx := Regs.RDX;
-  Ctx.Rsi := Regs.RSI;
-  Ctx.Rdi := Regs.RDI;
-  Ctx.Rbp := Regs.RBP;
-  Ctx.Rsp := Regs.RSP;
-  Ctx.R8 := Regs.R8;
-  Ctx.R9 := Regs.R9;
-  Ctx.R10 := Regs.R10;
-  Ctx.R11 := Regs.R11;
-  Ctx.R12 := Regs.R12;
-  Ctx.R13 := Regs.R13;
-  Ctx.R14 := Regs.R14;
-  Ctx.R15 := Regs.R15;
-  Ctx.Rip := Regs.RIP;
-  Ctx.EFlags := Regs.RFLAGS;
+  Ctx.Rax := Regs.R[X86_RAX];
+  Ctx.Rbx := Regs.R[X86_RBX];
+  Ctx.Rcx := Regs.R[X86_RCX];
+  Ctx.Rdx := Regs.R[X86_RDX];
+  Ctx.Rsi := Regs.R[X86_RSI];
+  Ctx.Rdi := Regs.R[X86_RDI];
+  Ctx.Rbp := Regs.R[X86_RBP];
+  Ctx.Rsp := Regs.SP;
+  Ctx.R[X86_R8] := Regs.R[X86_R8];
+  Ctx.R[X86_R9] := Regs.R[X86_R9];
+  Ctx.R[X86_R10] := Regs.R[X86_R10];
+  Ctx.R[X86_R11] := Regs.R[X86_R11];
+  Ctx.R[X86_R12] := Regs.R[X86_R12];
+  Ctx.R[X86_R13] := Regs.R[X86_R13];
+  Ctx.R[X86_R14] := Regs.R[X86_R14];
+  Ctx.R[X86_R15] := Regs.R[X86_R15];
+  Ctx.Rip := Regs.PC;
+  Ctx.EFlags := Regs.Flags;
   {$ENDIF}
 
   {$IFDEF CPUI386}
-  Ctx.Eax := Regs.EAX;
-  Ctx.Ebx := Regs.EBX;
-  Ctx.Ecx := Regs.ECX;
-  Ctx.Edx := Regs.EDX;
-  Ctx.Esi := Regs.ESI;
-  Ctx.Edi := Regs.EDI;
-  Ctx.Ebp := Regs.EBP;
-  Ctx.Esp := Regs.ESP;
-  Ctx.Eip := Regs.EIP;
-  Ctx.EFlags := Regs.EFLAGS;
+  Ctx.Eax := Regs.R[I386_EAX];
+  Ctx.Ebx := Regs.R[I386_EBX];
+  Ctx.Ecx := Regs.R[I386_ECX];
+  Ctx.Edx := Regs.R[I386_EDX];
+  Ctx.Esi := Regs.R[I386_ESI];
+  Ctx.Edi := Regs.R[I386_EDI];
+  Ctx.Ebp := Regs.R[I386_EBP];
+  Ctx.Esp := Regs.SP;
+  Ctx.Eip := Regs.PC;
+  Ctx.EFlags := Regs.Flags;
   {$ENDIF}
 
   if not SetThreadContext(FMainThreadHandle, Ctx) then
@@ -837,18 +866,18 @@ begin
   end;
 
   {$IFDEF CPUX86_64}
-  BreakpointAddr := Regs.RIP - 1;
+  BreakpointAddr := Regs.PC - 1;
   {$ENDIF}
   {$IFDEF CPUI386}
-  BreakpointAddr := Regs.EIP - 1;
+  BreakpointAddr := Regs.PC - 1;
   {$ENDIF}
 
   FLastBreakpointAddr := BreakpointAddr;
   {$IFDEF CPUX86_64}
-  FLastBreakpointRBP := Regs.RBP;
+  FLastBreakpointRBP := Regs.R[X86_RBP];
   {$ENDIF}
   {$IFDEF CPUI386}
-  FLastBreakpointRBP := Regs.EBP;
+  FLastBreakpointRBP := Regs.R[I386_EBP];
   {$ENDIF}
 
   Idx := FindBreakpoint(BreakpointAddr);
@@ -863,10 +892,10 @@ begin
 
   { Back up instruction pointer }
   {$IFDEF CPUX86_64}
-  Regs.RIP := BreakpointAddr;
+  Regs.PC := BreakpointAddr;
   {$ENDIF}
   {$IFDEF CPUI386}
-  Regs.EIP := BreakpointAddr;
+  Regs.PC := BreakpointAddr;
   {$ENDIF}
 
   if not SetRegisters(Regs) then
@@ -1032,10 +1061,10 @@ begin
   if not FAttached then Exit;
   if not GetRegisters(Regs) then Exit;
   {$IFDEF CPUX86_64}
-  Result := Regs.RIP;
+  Result := Regs.PC;
   {$ENDIF}
   {$IFDEF CPUI386}
-  Result := Regs.EIP;
+  Result := Regs.PC;
   {$ENDIF}
 end;
 
@@ -1047,10 +1076,10 @@ begin
   if not FAttached then Exit;
   if not GetRegisters(Regs) then Exit;
   {$IFDEF CPUX86_64}
-  Result := Regs.RBP;
+  Result := Regs.R[X86_RBP];
   {$ENDIF}
   {$IFDEF CPUI386}
-  Result := Regs.EBP;
+  Result := Regs.R[I386_EBP];
   {$ENDIF}
 end;
 
@@ -1245,7 +1274,7 @@ begin
     Exit;
   end;
 
-  SentinelAddr := SavedRegs.RIP;
+  SentinelAddr := SavedRegs.PC;
 
   if not ReadMemory(SentinelAddr, 1, OrigByte) then
   begin
@@ -1260,7 +1289,7 @@ begin
     Exit;
   end;
 
-  NewRSP := (SavedRegs.RSP - 128 - 8) and QWord($FFFFFFFFFFFFFFF0);
+  NewRSP := (SavedRegs.SP - 128 - 8) and QWord($FFFFFFFFFFFFFFF0);
 
   ResultBufAddr := 0;
   if ManagedReturn then
@@ -1286,11 +1315,11 @@ begin
 
   { Windows x86_64 calling convention: RCX = first param (Self) }
   NewRegs := SavedRegs;
-  NewRegs.RIP := MethodAddr;
-  NewRegs.RSP := NewRSP;
-  NewRegs.RCX := SelfPtr;
+  NewRegs.PC := MethodAddr;
+  NewRegs.SP := NewRSP;
+  NewRegs.R[X86_RCX] := SelfPtr;
   if ManagedReturn then
-    NewRegs.RDX := ResultBufAddr;
+    NewRegs.R[X86_RDX] := ResultBufAddr;
 
   if not SetRegisters(NewRegs) then
   begin
@@ -1325,7 +1354,7 @@ begin
     begin
       ContinueDebugEvent(FProcessID, DebugEvent.dwThreadId, DBG_CONTINUE);
       Inc(Iterations);
-      System.Continue;
+      System.Resume;
     end;
 
     if DebugEvent.Exception.ExceptionRecord.ExceptionCode <> STATUS_BREAKPOINT then
@@ -1333,16 +1362,16 @@ begin
       ContinueDebugEvent(FProcessID, DebugEvent.dwThreadId,
                          DBG_EXCEPTION_NOT_HANDLED);
       Inc(Iterations);
-      System.Continue;
+      System.Resume;
     end;
 
     if not GetRegisters(RetRegs) then
       Break;
-    StoppedAddr := RetRegs.RIP - 1;
+    StoppedAddr := RetRegs.PC - 1;
 
     if StoppedAddr = SentinelAddr then
     begin
-      RetValue := RetRegs.RAX;
+      RetValue := RetRegs.R[X86_RAX];
       if ManagedReturn then
         RetValue := ResultBufAddr;
       Result := True;
@@ -1355,7 +1384,7 @@ begin
       if gVerbose then
         WriteLn(StdErr, '[DEBUG] InjectCall: hit user breakpoint at $',
                 IntToHex(StoppedAddr, 16), ' — stepping past');
-      RetRegs.RIP := StoppedAddr;
+      RetRegs.PC := StoppedAddr;
       SetRegisters(RetRegs);
       WriteMemory(StoppedAddr, 1, FBreakpoints[BpIdx].OriginalByte);
       Step;

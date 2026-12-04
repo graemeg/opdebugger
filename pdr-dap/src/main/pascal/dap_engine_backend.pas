@@ -17,30 +17,14 @@ unit dap_engine_backend;
 interface
 
 uses
-  Classes, SysUtils, SyncObjs, BaseUnix,
-  pdr_ports, pdr_engine,
-  {$IF DEFINED(FREEBSD)}
-  pdr_freebsd_ptrace,
-  {$ELSEIF DEFINED(DARWIN)}
-  pdr_macos_mach,
-  {$ELSE}
-  pdr_linux_ptrace,
-  {$IFEND}
-  pdr_arch_adapters, pdr_opdf_adapter,
+  Classes, SysUtils, SyncObjs,
+  pdr_ports, pdr_engine, pdr_platform, pdr_arch_adapters, pdr_opdf_adapter,
   dap_backend;
 
 type
-  {$IF DEFINED(FREEBSD)}
-  TPlatformPtraceAdapter = TFreeBSDPtraceAdapter;
-  {$ELSEIF DEFINED(DARWIN)}
-  TPlatformPtraceAdapter = TMacOSMachAdapter;
-  {$ELSE}
-  TPlatformPtraceAdapter = TLinuxPtraceAdapter;
-  {$IFEND}
-
   TEngineBackend = class(IDebugBackend)
   private
-    FController: TPlatformPtraceAdapter;
+    FController: IProcessController;
     FReader: TOPDFReaderAdapter;
     FArch: IArchAdapter;
     FEngine: TDebuggerEngine;
@@ -73,12 +57,6 @@ type
 
 implementation
 
-{$IF DEFINED(DARWIN) OR DEFINED(FREEBSD)}
-const
-  PT_KILL = 8;
-
-function ptrace(ARequest: cint; APid: pid_t; AAddr: Pointer; AData: cint): cint; cdecl; external 'c';
-{$ENDIF}
 
 constructor TEngineBackend.Create;
 begin
@@ -109,20 +87,9 @@ begin
     AError := 'no such working directory: ' + ACwd;
     Exit;
   end;
-  FController := TPlatformPtraceAdapter.Create;
+  FController := CreatePlatformController(False);
   FReader := TOPDFReaderAdapter.Create;
-  {$IFDEF CPUX86_64}
-  FArch := TArchX86_64Adapter.Create(FController);
-  {$ENDIF}
-  {$IFDEF CPUI386}
-  FArch := TArchX86Adapter.Create(FController);
-  {$ENDIF}
-  {$IFDEF CPUAARCH64}
-  FArch := TArchAArch64Adapter.Create(FController);
-  {$ENDIF}
-  {$IFDEF CPUARM}
-  FArch := TArchARMAdapter.Create(FController);
-  {$ENDIF}
+  FArch := CreateArchAdapter(FController.GetCpuArch(), FController);
   FEngine := TDebuggerEngine.Create(FController, FReader, FArch);
   FEngine.CatchExceptions := FCatchExceptions;
   if not FEngine.LoadProgram(AProgram) then
@@ -201,7 +168,7 @@ var
 begin
   SetRunning(True);
   try
-    Ok := FEngine.Continue;
+    Ok := FEngine.Resume;
   finally
     SetRunning(False);
   end;
@@ -310,17 +277,8 @@ end;
 
 procedure TEngineBackend.Terminate;
 begin
-  if (FController <> nil) and (FController.PID > 0) and (FEngine.State <> dsTerminated) then
-  begin
-    { On macOS and FreeBSD a tracee stopped under ptrace does not act on
-      SIGKILL until it is continued, so the wait below would block: PT_KILL
-      ends it. }
-    {$IF DEFINED(DARWIN) OR DEFINED(FREEBSD)}
-    ptrace(PT_KILL, FController.PID, nil, 0);
-    {$ENDIF}
-    FpKill(FController.PID, SIGKILL);
-    FpWaitPid(FController.PID, nil, 0);
-  end;
+  if (FController <> nil) and (FEngine.State <> dsTerminated) then
+    FController.KillProcess();
 end;
 
 end.

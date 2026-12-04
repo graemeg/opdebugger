@@ -15,8 +15,6 @@
 }
 unit pdr_expr;
 
-{$mode objfpc}{$H+}
-
 interface
 
 uses
@@ -53,7 +51,7 @@ type
   TExprToken = record
     Kind: TExprTokenKind;
     IntValue: Int64;
-    FloatValue: Double;
+    FloatValue: Float64;
     StrValue: String;
   end;
 
@@ -98,7 +96,7 @@ type
   TExprNode = class
     Kind: TExprNodeKind;
     IntValue: Int64;
-    FloatValue: Double;
+    FloatValue: Float64;
     StrValue: String;
     Left: TExprNode;
     Right: TExprNode;
@@ -110,9 +108,9 @@ type
   TExprLexer = class
   private
     FSource: String;
-    FPos: Integer;
-    function PeekChar: Char;
-    function ReadChar: Char;
+    FPos: Int;
+    function PeekChar(): Byte;
+    function ReadChar(): Byte;
     procedure SkipWhitespace;
   public
     constructor Create(const ASource: String);
@@ -150,75 +148,97 @@ implementation
 
 destructor TExprNode.Destroy;
 var
-  I: Integer;
+  I: Int;
 begin
-  Left.Free;
-  Right.Free;
+  Left.Free();
+  Right.Free();
   for I := 0 to High(Args) do
-    Args[I].Free;
-  inherited Destroy;
+    Args[I].Free();
+  inherited Destroy();
 end;
 
 { TExprLexer }
 
+function IsDigit(C: Byte): Boolean;
+begin
+  Result := (C >= Ord('0')) and (C <= Ord('9'));
+end;
+
+function IsHexDigit(C: Byte): Boolean;
+begin
+  Result := IsDigit(C) or ((C >= Ord('a')) and (C <= Ord('f'))) or
+    ((C >= Ord('A')) and (C <= Ord('F')));
+end;
+
+function IsIdentStart(C: Byte): Boolean;
+begin
+  Result := ((C >= Ord('a')) and (C <= Ord('z'))) or
+    ((C >= Ord('A')) and (C <= Ord('Z'))) or (C = Ord('_'));
+end;
+
+function IsIdentChar(C: Byte): Boolean;
+begin
+  Result := IsIdentStart(C) or IsDigit(C);
+end;
+
 constructor TExprLexer.Create(const ASource: String);
 begin
-  inherited Create;
+  inherited Create();
   FSource := ASource;
-  FPos := 1;
+  FPos := 0;
 end;
 
-function TExprLexer.PeekChar: Char;
+{ The byte at the cursor, or 0 past the end }
+function TExprLexer.PeekChar(): Byte;
 begin
-  if FPos <= Length(FSource) then
+  if FPos < Length(FSource) then
     Result := FSource[FPos]
   else
-    Result := #0;
+    Result := 0;
 end;
 
-function TExprLexer.ReadChar: Char;
+function TExprLexer.ReadChar(): Byte;
 begin
-  Result := PeekChar;
+  Result := PeekChar();
   Inc(FPos);
 end;
 
 procedure TExprLexer.SkipWhitespace;
 begin
-  while (FPos <= Length(FSource)) and (FSource[FPos] in [' ', #9]) do
+  while (PeekChar() = Ord(' ')) or (PeekChar() = 9) do
     Inc(FPos);
 end;
 
 function TExprLexer.NextToken: TExprToken;
 var
-  C, C2: Char;
-  Start: Integer;
+  C, C2: Byte;
+  Start: Int;
   S: String;
   NumStr: String;
-  Code: Integer;
 begin
   Result.Kind := etkEOF;
   Result.IntValue := 0;
   Result.FloatValue := 0;
   Result.StrValue := '';
 
-  SkipWhitespace;
+  SkipWhitespace();
 
-  if FPos > Length(FSource) then
+  if FPos >= Length(FSource) then
     Exit;
 
-  C := PeekChar;
+  C := PeekChar();
 
   { String literal }
-  if C = '''' then
+  if C = Ord('''') then
   begin
     Inc(FPos);
     S := '';
-    while FPos <= Length(FSource) do
+    while FPos < Length(FSource) do
     begin
-      C := ReadChar;
-      if C = '''' then
+      C := ReadChar();
+      if C = Ord('''') then
       begin
-        if PeekChar = '''' then
+        if PeekChar() = Ord('''') then
         begin
           S := S + '''';
           Inc(FPos);
@@ -227,7 +247,7 @@ begin
           Break;
       end
       else
-        S := S + C;
+        S := S + Chr(C);
     end;
     Result.Kind := etkString;
     Result.StrValue := S;
@@ -235,112 +255,93 @@ begin
   end;
 
   { Hex literal: $FF or 0xFF / 0XFF }
-  if C = '$' then
+  if (C = Ord('$')) or ((C = Ord('0')) and (FPos + 1 < Length(FSource)) and
+     ((FSource[FPos + 1] = Ord('x')) or (FSource[FPos + 1] = Ord('X')))) then
   begin
-    Inc(FPos);
-    S := '';
-    while (FPos <= Length(FSource)) and
-          (FSource[FPos] in ['0'..'9', 'a'..'f', 'A'..'F']) do
-    begin
-      S := S + FSource[FPos];
+    if C = Ord('$') then
+      Inc(FPos)
+    else
+      Inc(FPos, 2);
+    Start := FPos;
+    while IsHexDigit(PeekChar()) do
       Inc(FPos);
-    end;
+    S := Copy(FSource, Start, FPos - Start);
     if S = '' then
-      raise EExprParseError.Create('Expected hex digits after $');
+    begin
+      if C = Ord('$') then
+        raise EExprParseError.Create('Expected hex digits after $')
+      else
+        raise EExprParseError.Create('Expected hex digits after 0x');
+    end;
     Result.Kind := etkInteger;
-    Val('$' + S, Result.IntValue, Code);
-    if Code <> 0 then
+    if not TryStrToInt64('$' + S, Result.IntValue) then
       raise EExprParseError.Create('Invalid hex literal: $' + S);
     Exit;
   end;
 
-  if (C = '0') and (FPos + 1 <= Length(FSource)) and
-     (FSource[FPos + 1] in ['x', 'X']) then
-  begin
-    Inc(FPos, 2);
-    S := '';
-    while (FPos <= Length(FSource)) and
-          (FSource[FPos] in ['0'..'9', 'a'..'f', 'A'..'F']) do
-    begin
-      S := S + FSource[FPos];
-      Inc(FPos);
-    end;
-    if S = '' then
-      raise EExprParseError.Create('Expected hex digits after 0x');
-    Result.Kind := etkInteger;
-    Val('$' + S, Result.IntValue, Code);
-    if Code <> 0 then
-      raise EExprParseError.Create('Invalid hex literal: 0x' + S);
-    Exit;
-  end;
-
   { Numeric literal (integer or float) }
-  if C in ['0'..'9'] then
+  if IsDigit(C) then
   begin
     Start := FPos;
-    while (FPos <= Length(FSource)) and (FSource[FPos] in ['0'..'9']) do
+    while IsDigit(PeekChar()) do
       Inc(FPos);
-    if (FPos <= Length(FSource)) and (FSource[FPos] = '.') and
-       (FPos + 1 <= Length(FSource)) and (FSource[FPos + 1] in ['0'..'9']) then
+    if (PeekChar() = Ord('.')) and (FPos + 1 < Length(FSource)) and
+       IsDigit(FSource[FPos + 1]) then
     begin
       Inc(FPos);
-      while (FPos <= Length(FSource)) and (FSource[FPos] in ['0'..'9']) do
+      while IsDigit(PeekChar()) do
         Inc(FPos);
       NumStr := Copy(FSource, Start, FPos - Start);
       Result.Kind := etkFloat;
-      Val(NumStr, Result.FloatValue, Code);
-      if Code <> 0 then
+      if not TryStrToFloat(NumStr, Result.FloatValue) then
         raise EExprParseError.Create('Invalid float literal: ' + NumStr);
     end
     else
     begin
       NumStr := Copy(FSource, Start, FPos - Start);
       Result.Kind := etkInteger;
-      Val(NumStr, Result.IntValue, Code);
-      if Code <> 0 then
+      if not TryStrToInt64(NumStr, Result.IntValue) then
         raise EExprParseError.Create('Invalid integer literal: ' + NumStr);
     end;
     Exit;
   end;
 
   { Identifier or keyword }
-  if C in ['a'..'z', 'A'..'Z', '_'] then
+  if IsIdentStart(C) then
   begin
     Start := FPos;
-    while (FPos <= Length(FSource)) and
-          (FSource[FPos] in ['a'..'z', 'A'..'Z', '0'..'9', '_']) do
+    while IsIdentChar(PeekChar()) do
       Inc(FPos);
-    S := Copy(FSource, Start, FPos - Start);
     Result.Kind := etkIdent;
-    Result.StrValue := S;
+    Result.StrValue := Copy(FSource, Start, FPos - Start);
     Exit;
   end;
 
   { Operators and punctuation }
-  C := ReadChar;
+  C := ReadChar();
   case C of
-    '+': Result.Kind := etkPlus;
-    '-': Result.Kind := etkMinus;
-    '*': Result.Kind := etkStar;
-    '/': Result.Kind := etkSlash;
-    '(': Result.Kind := etkLParen;
-    ')': Result.Kind := etkRParen;
-    '[': Result.Kind := etkLBracket;
-    ']': Result.Kind := etkRBracket;
-    '.': Result.Kind := etkDot;
-    ',': Result.Kind := etkComma;
-    '^': Result.Kind := etkCaret;
-    '@': Result.Kind := etkAt;
-    '=': Result.Kind := etkEqual;
-    '<':
+    Ord('+'): Result.Kind := etkPlus;
+    Ord('-'): Result.Kind := etkMinus;
+    Ord('*'): Result.Kind := etkStar;
+    Ord('/'): Result.Kind := etkSlash;
+    Ord('('): Result.Kind := etkLParen;
+    Ord(')'): Result.Kind := etkRParen;
+    Ord('['): Result.Kind := etkLBracket;
+    Ord(']'): Result.Kind := etkRBracket;
+    Ord('.'): Result.Kind := etkDot;
+    Ord(','): Result.Kind := etkComma;
+    Ord('^'): Result.Kind := etkCaret;
+    Ord('@'): Result.Kind := etkAt;
+    Ord('='): Result.Kind := etkEqual;
+    Ord('<'):
       begin
-        C2 := PeekChar;
-        if C2 = '>' then
+        C2 := PeekChar();
+        if C2 = Ord('>') then
         begin
           Inc(FPos);
           Result.Kind := etkNotEqual;
         end
-        else if C2 = '=' then
+        else if C2 = Ord('=') then
         begin
           Inc(FPos);
           Result.Kind := etkLessEqual;
@@ -348,9 +349,9 @@ begin
         else
           Result.Kind := etkLess;
       end;
-    '>':
+    Ord('>'):
       begin
-        if PeekChar = '=' then
+        if PeekChar() = Ord('=') then
         begin
           Inc(FPos);
           Result.Kind := etkGreaterEqual;
@@ -359,7 +360,7 @@ begin
           Result.Kind := etkGreater;
       end;
   else
-    raise EExprParseError.Create('Unexpected character: ' + C);
+    raise EExprParseError.Create('Unexpected character: ' + Chr(C));
   end;
 end;
 
@@ -367,20 +368,20 @@ end;
 
 constructor TExprParser.Create(const ASource: String);
 begin
-  inherited Create;
+  inherited Create();
   FLexer := TExprLexer.Create(ASource);
-  Advance;
+  Advance();
 end;
 
 destructor TExprParser.Destroy;
 begin
-  FLexer.Free;
-  inherited Destroy;
+  FLexer.Free();
+  inherited Destroy();
 end;
 
 procedure TExprParser.Advance;
 begin
-  FCurrent := FLexer.NextToken;
+  FCurrent := FLexer.NextToken();
 end;
 
 procedure TExprParser.Expect(Kind: TExprTokenKind);
@@ -388,7 +389,7 @@ begin
   if FCurrent.Kind <> Kind then
     raise EExprParseError.CreateFmt('Expected token %d, got %d',
       [Ord(Kind), Ord(FCurrent.Kind)]);
-  Advance;
+  Advance();
 end;
 
 function TExprParser.IsBuiltinFunc(const Name: String): Boolean;
@@ -404,10 +405,10 @@ end;
 
 function TExprParser.Parse: TExprNode;
 begin
-  Result := ParseExpr;
+  Result := ParseExpr();
   if FCurrent.Kind <> etkEOF then
   begin
-    Result.Free;
+    Result.Free();
     raise EExprParseError.Create('Unexpected token after expression');
   end;
 end;
@@ -415,7 +416,7 @@ end;
 { Expression = Or }
 function TExprParser.ParseExpr: TExprNode;
 begin
-  Result := ParseOr;
+  Result := ParseOr();
 end;
 
 { Or = And (('or' | 'xor') And)* }
@@ -424,34 +425,34 @@ var
   Node: TExprNode;
   LName: String;
 begin
-  Result := ParseAnd;
+  Result := ParseAnd();
   try
     while (FCurrent.Kind = etkIdent) do
     begin
       LName := LowerCase(FCurrent.StrValue);
       if LName = 'or' then
       begin
-        Advance;
-        Node := TExprNode.Create;
+        Advance();
+        Node := TExprNode.Create();
         Node.Kind := enkBinOr;
         Node.Left := Result;
         Result := Node;
-        Node.Right := ParseAnd;
+        Node.Right := ParseAnd();
       end
       else if LName = 'xor' then
       begin
-        Advance;
-        Node := TExprNode.Create;
+        Advance();
+        Node := TExprNode.Create();
         Node.Kind := enkBinXor;
         Node.Left := Result;
         Result := Node;
-        Node.Right := ParseAnd;
+        Node.Right := ParseAnd();
       end
       else
         Break;
     end;
   except
-    Result.Free;
+    Result.Free();
     raise;
   end;
 end;
@@ -461,20 +462,20 @@ function TExprParser.ParseAnd: TExprNode;
 var
   Node: TExprNode;
 begin
-  Result := ParseComparison;
+  Result := ParseComparison();
   try
     while (FCurrent.Kind = etkIdent) and
           (LowerCase(FCurrent.StrValue) = 'and') do
     begin
-      Advance;
-      Node := TExprNode.Create;
+      Advance();
+      Node := TExprNode.Create();
       Node.Kind := enkBinAnd;
       Node.Left := Result;
       Result := Node;
-      Node.Right := ParseComparison;
+      Node.Right := ParseComparison();
     end;
   except
-    Result.Free;
+    Result.Free();
     raise;
   end;
 end;
@@ -485,7 +486,7 @@ var
   Node: TExprNode;
   NK: TExprNodeKind;
 begin
-  Result := ParseAddSub;
+  Result := ParseAddSub();
   try
     case FCurrent.Kind of
       etkEqual:        NK := enkCmpEq;
@@ -497,14 +498,14 @@ begin
     else
       Exit;
     end;
-    Advance;
-    Node := TExprNode.Create;
+    Advance();
+    Node := TExprNode.Create();
     Node.Kind := NK;
     Node.Left := Result;
     Result := Node;
-    Node.Right := ParseAddSub;
+    Node.Right := ParseAddSub();
   except
-    Result.Free;
+    Result.Free();
     raise;
   end;
 end;
@@ -514,22 +515,22 @@ function TExprParser.ParseAddSub: TExprNode;
 var
   Node: TExprNode;
 begin
-  Result := ParseMulDiv;
+  Result := ParseMulDiv();
   try
     while FCurrent.Kind in [etkPlus, etkMinus] do
     begin
-      Node := TExprNode.Create;
+      Node := TExprNode.Create();
       if FCurrent.Kind = etkPlus then
         Node.Kind := enkBinAdd
       else
         Node.Kind := enkBinSub;
-      Advance;
+      Advance();
       Node.Left := Result;
       Result := Node;
-      Node.Right := ParseMulDiv;
+      Node.Right := ParseMulDiv();
     end;
   except
-    Result.Free;
+    Result.Free();
     raise;
   end;
 end;
@@ -541,7 +542,7 @@ var
   NK: TExprNodeKind;
   LName: String;
 begin
-  Result := ParseUnary;
+  Result := ParseUnary();
   try
     while True do
     begin
@@ -560,15 +561,15 @@ begin
       else
         Break;
       end;
-      Advance;
-      Node := TExprNode.Create;
+      Advance();
+      Node := TExprNode.Create();
       Node.Kind := NK;
       Node.Left := Result;
       Result := Node;
-      Node.Right := ParseUnary;
+      Node.Right := ParseUnary();
     end;
   except
-    Result.Free;
+    Result.Free();
     raise;
   end;
 end;
@@ -580,31 +581,31 @@ var
 begin
   if FCurrent.Kind = etkMinus then
   begin
-    Advance;
-    Node := TExprNode.Create;
+    Advance();
+    Node := TExprNode.Create();
     Node.Kind := enkUnaryMinus;
-    Node.Left := Self.ParseUnary;
+    Node.Left := Self.ParseUnary();
     Result := Node;
   end
   else if FCurrent.Kind = etkAt then
   begin
-    Advance;
-    Node := TExprNode.Create;
+    Advance();
+    Node := TExprNode.Create();
     Node.Kind := enkUnaryAddr;
-    Node.Left := Self.ParseUnary;
+    Node.Left := Self.ParseUnary();
     Result := Node;
   end
   else if (FCurrent.Kind = etkIdent) and
           (LowerCase(FCurrent.StrValue) = 'not') then
   begin
-    Advance;
-    Node := TExprNode.Create;
+    Advance();
+    Node := TExprNode.Create();
     Node.Kind := enkUnaryNot;
-    Node.Left := Self.ParseUnary;
+    Node.Left := Self.ParseUnary();
     Result := Node;
   end
   else
-    Result := ParsePostfix;
+    Result := ParsePostfix();
 end;
 
 { Postfix = Primary ('.' Ident | '[' Expr ']' | '^')* }
@@ -612,40 +613,40 @@ function TExprParser.ParsePostfix: TExprNode;
 var
   Node: TExprNode;
 begin
-  Result := ParsePrimary;
+  Result := ParsePrimary();
   try
     while True do
     begin
       if FCurrent.Kind = etkDot then
       begin
-        Advance;
+        Advance();
         if FCurrent.Kind <> etkIdent then
         begin
           raise EExprParseError.Create('Expected identifier after "."');
         end;
-        Node := TExprNode.Create;
+        Node := TExprNode.Create();
         Node.Kind := enkDot;
         Node.Left := Result;
         Result := Node;
-        Node.Right := TExprNode.Create;
+        Node.Right := TExprNode.Create();
         Node.Right.Kind := enkIdent;
         Node.Right.StrValue := FCurrent.StrValue;
-        Advance;
+        Advance();
       end
       else if FCurrent.Kind = etkLBracket then
       begin
-        Advance;
-        Node := TExprNode.Create;
+        Advance();
+        Node := TExprNode.Create();
         Node.Kind := enkIndex;
         Node.Left := Result;
         Result := Node;
-        Node.Right := ParseExpr;
+        Node.Right := ParseExpr();
         Expect(etkRBracket);
       end
       else if FCurrent.Kind = etkCaret then
       begin
-        Advance;
-        Node := TExprNode.Create;
+        Advance();
+        Node := TExprNode.Create();
         Node.Kind := enkUnaryDeref;
         Node.Left := Result;
         Result := Node;
@@ -654,7 +655,7 @@ begin
         Break;
     end;
   except
-    Result.Free;
+    Result.Free();
     raise;
   end;
 end;
@@ -671,26 +672,26 @@ begin
   case FCurrent.Kind of
     etkInteger:
       begin
-        Result := TExprNode.Create;
+        Result := TExprNode.Create();
         Result.Kind := enkLitInt;
         Result.IntValue := FCurrent.IntValue;
-        Advance;
+        Advance();
       end;
 
     etkFloat:
       begin
-        Result := TExprNode.Create;
+        Result := TExprNode.Create();
         Result.Kind := enkLitFloat;
         Result.FloatValue := FCurrent.FloatValue;
-        Advance;
+        Advance();
       end;
 
     etkString:
       begin
-        Result := TExprNode.Create;
+        Result := TExprNode.Create();
         Result.Kind := enkLitStr;
         Result.StrValue := FCurrent.StrValue;
-        Advance;
+        Advance();
       end;
 
     etkIdent:
@@ -699,37 +700,37 @@ begin
 
         if LowerCase(Name) = 'true' then
         begin
-          Result := TExprNode.Create;
+          Result := TExprNode.Create();
           Result.Kind := enkLitBool;
           Result.IntValue := 1;
-          Advance;
+          Advance();
           Exit;
         end;
 
         if LowerCase(Name) = 'false' then
         begin
-          Result := TExprNode.Create;
+          Result := TExprNode.Create();
           Result.Kind := enkLitBool;
           Result.IntValue := 0;
-          Advance;
+          Advance();
           Exit;
         end;
 
         if LowerCase(Name) = 'nil' then
         begin
-          Result := TExprNode.Create;
+          Result := TExprNode.Create();
           Result.Kind := enkLitNil;
-          Advance;
+          Advance();
           Exit;
         end;
 
-        Advance;
+        Advance();
 
         { Check for function call or type cast: Name(...) }
         if FCurrent.Kind = etkLParen then
         begin
-          Advance;
-          Result := TExprNode.Create;
+          Advance();
+          Result := TExprNode.Create();
           try
             if IsBuiltinFunc(Name) then
               Result.Kind := enkCall
@@ -739,14 +740,14 @@ begin
 
             if FCurrent.Kind <> etkRParen then
             begin
-              Arg := ParseExpr;
+              Arg := ParseExpr();
               SetLength(Result.Args, 1);
               Result.Args[0] := Arg;
 
               while FCurrent.Kind = etkComma do
               begin
-                Advance;
-                Arg := ParseExpr;
+                Advance();
+                Arg := ParseExpr();
                 SetLength(Result.Args, Length(Result.Args) + 1);
                 Result.Args[High(Result.Args)] := Arg;
               end;
@@ -754,26 +755,26 @@ begin
 
             Expect(etkRParen);
           except
-            Result.Free;
+            Result.Free();
             raise;
           end;
           Exit;
         end;
 
         { Plain identifier }
-        Result := TExprNode.Create;
+        Result := TExprNode.Create();
         Result.Kind := enkIdent;
         Result.StrValue := Name;
       end;
 
     etkLParen:
       begin
-        Advance;
-        Result := ParseExpr;
+        Advance();
+        Result := ParseExpr();
         try
           Expect(etkRParen);
         except
-          Result.Free;
+          Result.Free();
           raise;
         end;
       end;

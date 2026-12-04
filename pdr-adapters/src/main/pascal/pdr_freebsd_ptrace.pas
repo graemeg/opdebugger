@@ -36,7 +36,7 @@ type
     Active: Boolean;
   end;
 
-  TFreeBSDPtraceAdapter = class(TInterfacedObject, IProcessController)
+  TFreeBSDPtraceAdapter = class(TObject, IProcessController)
   private
     FPID: Integer;
     FAttached: Boolean;
@@ -71,10 +71,12 @@ type
     function Launch(const BinaryPath: String): Boolean;
     function Attach(PID: Integer): Boolean;
     function Detach: Boolean;
-    function Continue: Boolean;
+    function Resume: Boolean;
     function Step: Boolean;
     function ReadMemory(Address: QWord; Size: Cardinal; out Buffer): Boolean;
     function WriteMemory(Address: QWord; Size: Cardinal; const Buffer): Boolean;
+    function GetCpuArch(): TCpuArch;
+    function KillProcess(): Boolean;
     function GetRegisters(out Regs: TRegisters): Boolean;
     function SetRegisters(const Regs: TRegisters): Boolean;
     function SetBreakpoint(Address: QWord): Boolean;
@@ -497,7 +499,7 @@ begin
   Result := True;
 end;
 
-function TFreeBSDPtraceAdapter.Continue: Boolean;
+function TFreeBSDPtraceAdapter.Resume: Boolean;
 var
   Status: cInt;
   WaitResult: TPid;
@@ -572,19 +574,19 @@ begin
       begin
         { The step landed on another active breakpoint: that is a hit }
         {$IFDEF CPUX86_64}
-        BpIdx := FindBreakpoint(Regs.RIP);
+        BpIdx := FindBreakpoint(Regs.PC);
         {$ENDIF}
         {$IFDEF CPUI386}
-        BpIdx := FindBreakpoint(Regs.EIP);
+        BpIdx := FindBreakpoint(Regs.PC);
         {$ENDIF}
         if (BpIdx >= 0) and FBreakpoints[BpIdx].Active then
         begin
           FLastBreakpointAddr := FBreakpoints[BpIdx].Address;
           {$IFDEF CPUX86_64}
-          FLastBreakpointRBP := Regs.RBP;
+          FLastBreakpointRBP := Regs.R[X86_RBP];
           {$ENDIF}
           {$IFDEF CPUI386}
-          FLastBreakpointRBP := Regs.EBP;
+          FLastBreakpointRBP := Regs.R[I386_EBP];
           {$ENDIF}
           if gVerbose then
             WriteLn(StdErr, '[INFO] Hit breakpoint at 0x', IntToHex(FLastBreakpointAddr, 16));
@@ -637,12 +639,12 @@ begin
           if GetRegisters(Regs) then
           begin
             {$IFDEF CPUX86_64}
-            FLastBreakpointAddr := Regs.RIP;
-            FLastBreakpointRBP := Regs.RBP;
+            FLastBreakpointAddr := Regs.PC;
+            FLastBreakpointRBP := Regs.R[X86_RBP];
             {$ENDIF}
             {$IFDEF CPUI386}
-            FLastBreakpointAddr := Regs.EIP;
-            FLastBreakpointRBP := Regs.EBP;
+            FLastBreakpointAddr := Regs.PC;
+            FLastBreakpointRBP := Regs.R[I386_EBP];
             {$ENDIF}
           end;
 
@@ -764,12 +766,12 @@ begin
         if GetRegisters(Regs) then
         begin
           {$IFDEF CPUX86_64}
-          FLastBreakpointAddr := Regs.RIP;
-          FLastBreakpointRBP := Regs.RBP;
+          FLastBreakpointAddr := Regs.PC;
+          FLastBreakpointRBP := Regs.R[X86_RBP];
           {$ENDIF}
           {$IFDEF CPUI386}
-          FLastBreakpointAddr := Regs.EIP;
-          FLastBreakpointRBP := Regs.EBP;
+          FLastBreakpointAddr := Regs.PC;
+          FLastBreakpointRBP := Regs.R[I386_EBP];
           {$ENDIF}
         end;
         Result := True;
@@ -918,6 +920,37 @@ begin
   Result := WriteMemory(Address, 1, Value);
 end;
 
+
+{ The debuggee runs natively, so its instruction set is the one this adapter
+  is built for }
+function TFreeBSDPtraceAdapter.GetCpuArch(): TCpuArch;
+begin
+  {$IFDEF CPUX86_64}
+  Result := caX86_64;
+  {$ENDIF}
+  {$IFDEF CPUI386}
+  Result := caI386;
+  {$ENDIF}
+  {$IFDEF CPUAARCH64}
+  Result := caAArch64;
+  {$ENDIF}
+  {$IFDEF CPUARM}
+  Result := caARM;
+  {$ENDIF}
+end;
+
+{ End the debuggee and reap it.  A tracee stopped under ptrace does not act on
+  SIGKILL until it is continued, so the wait would block: PT_KILL ends it. }
+function TFreeBSDPtraceAdapter.KillProcess(): Boolean;
+begin
+  Result := FPID > 0;
+  if not Result then
+    Exit;
+  ptrace(PT_KILL, FPID, nil, 0);
+  FpKill(FPID, SIGKILL);
+  FpWaitPid(FPID, nil, 0);
+end;
+
 function TFreeBSDPtraceAdapter.GetRegisters(out Regs: TRegisters): Boolean;
 var
   FreeBSDRegs: TFreeBSDRegs;
@@ -940,37 +973,37 @@ begin
   end;
 
   {$IFDEF CPUX86_64}
-  Regs.RAX := FreeBSDRegs.r_rax;
-  Regs.RBX := FreeBSDRegs.r_rbx;
-  Regs.RCX := FreeBSDRegs.r_rcx;
-  Regs.RDX := FreeBSDRegs.r_rdx;
-  Regs.RSI := FreeBSDRegs.r_rsi;
-  Regs.RDI := FreeBSDRegs.r_rdi;
-  Regs.RBP := FreeBSDRegs.r_rbp;
-  Regs.RSP := FreeBSDRegs.r_rsp;
-  Regs.R8 := FreeBSDRegs.r_r8;
-  Regs.R9 := FreeBSDRegs.r_r9;
-  Regs.R10 := FreeBSDRegs.r_r10;
-  Regs.R11 := FreeBSDRegs.r_r11;
-  Regs.R12 := FreeBSDRegs.r_r12;
-  Regs.R13 := FreeBSDRegs.r_r13;
-  Regs.R14 := FreeBSDRegs.r_r14;
-  Regs.R15 := FreeBSDRegs.r_r15;
-  Regs.RIP := FreeBSDRegs.r_rip;
-  Regs.RFLAGS := FreeBSDRegs.r_rflags;
+  Regs.R[X86_RAX] := FreeBSDRegs.r_rax;
+  Regs.R[X86_RBX] := FreeBSDRegs.r_rbx;
+  Regs.R[X86_RCX] := FreeBSDRegs.r_rcx;
+  Regs.R[X86_RDX] := FreeBSDRegs.r_rdx;
+  Regs.R[X86_RSI] := FreeBSDRegs.r_rsi;
+  Regs.R[X86_RDI] := FreeBSDRegs.r_rdi;
+  Regs.R[X86_RBP] := FreeBSDRegs.r_rbp;
+  Regs.SP := FreeBSDRegs.r_rsp;
+  Regs.R[X86_R8] := FreeBSDRegs.r_r8;
+  Regs.R[X86_R9] := FreeBSDRegs.r_r9;
+  Regs.R[X86_R10] := FreeBSDRegs.r_r10;
+  Regs.R[X86_R11] := FreeBSDRegs.r_r11;
+  Regs.R[X86_R12] := FreeBSDRegs.r_r12;
+  Regs.R[X86_R13] := FreeBSDRegs.r_r13;
+  Regs.R[X86_R14] := FreeBSDRegs.r_r14;
+  Regs.R[X86_R15] := FreeBSDRegs.r_r15;
+  Regs.PC := FreeBSDRegs.r_rip;
+  Regs.Flags := FreeBSDRegs.r_rflags;
   {$ENDIF}
 
   {$IFDEF CPUI386}
-  Regs.EAX := FreeBSDRegs.r_eax;
-  Regs.EBX := FreeBSDRegs.r_ebx;
-  Regs.ECX := FreeBSDRegs.r_ecx;
-  Regs.EDX := FreeBSDRegs.r_edx;
-  Regs.ESI := FreeBSDRegs.r_esi;
-  Regs.EDI := FreeBSDRegs.r_edi;
-  Regs.EBP := FreeBSDRegs.r_ebp;
-  Regs.ESP := FreeBSDRegs.r_esp;
-  Regs.EIP := FreeBSDRegs.r_eip;
-  Regs.EFLAGS := FreeBSDRegs.r_eflags;
+  Regs.R[I386_EAX] := FreeBSDRegs.r_eax;
+  Regs.R[I386_EBX] := FreeBSDRegs.r_ebx;
+  Regs.R[I386_ECX] := FreeBSDRegs.r_ecx;
+  Regs.R[I386_EDX] := FreeBSDRegs.r_edx;
+  Regs.R[I386_ESI] := FreeBSDRegs.r_esi;
+  Regs.R[I386_EDI] := FreeBSDRegs.r_edi;
+  Regs.R[I386_EBP] := FreeBSDRegs.r_ebp;
+  Regs.SP := FreeBSDRegs.r_esp;
+  Regs.PC := FreeBSDRegs.r_eip;
+  Regs.Flags := FreeBSDRegs.r_eflags;
   {$ENDIF}
 
   Result := True;
@@ -998,37 +1031,37 @@ begin
   end;
 
   {$IFDEF CPUX86_64}
-  FreeBSDRegs.r_rax := Regs.RAX;
-  FreeBSDRegs.r_rbx := Regs.RBX;
-  FreeBSDRegs.r_rcx := Regs.RCX;
-  FreeBSDRegs.r_rdx := Regs.RDX;
-  FreeBSDRegs.r_rsi := Regs.RSI;
-  FreeBSDRegs.r_rdi := Regs.RDI;
-  FreeBSDRegs.r_rbp := Regs.RBP;
-  FreeBSDRegs.r_rsp := Regs.RSP;
-  FreeBSDRegs.r_r8 := Regs.R8;
-  FreeBSDRegs.r_r9 := Regs.R9;
-  FreeBSDRegs.r_r10 := Regs.R10;
-  FreeBSDRegs.r_r11 := Regs.R11;
-  FreeBSDRegs.r_r12 := Regs.R12;
-  FreeBSDRegs.r_r13 := Regs.R13;
-  FreeBSDRegs.r_r14 := Regs.R14;
-  FreeBSDRegs.r_r15 := Regs.R15;
-  FreeBSDRegs.r_rip := Regs.RIP;
-  FreeBSDRegs.r_rflags := Regs.RFLAGS;
+  FreeBSDRegs.r_rax := Regs.R[X86_RAX];
+  FreeBSDRegs.r_rbx := Regs.R[X86_RBX];
+  FreeBSDRegs.r_rcx := Regs.R[X86_RCX];
+  FreeBSDRegs.r_rdx := Regs.R[X86_RDX];
+  FreeBSDRegs.r_rsi := Regs.R[X86_RSI];
+  FreeBSDRegs.r_rdi := Regs.R[X86_RDI];
+  FreeBSDRegs.r_rbp := Regs.R[X86_RBP];
+  FreeBSDRegs.r_rsp := Regs.SP;
+  FreeBSDRegs.r_r8 := Regs.R[X86_R8];
+  FreeBSDRegs.r_r9 := Regs.R[X86_R9];
+  FreeBSDRegs.r_r10 := Regs.R[X86_R10];
+  FreeBSDRegs.r_r11 := Regs.R[X86_R11];
+  FreeBSDRegs.r_r12 := Regs.R[X86_R12];
+  FreeBSDRegs.r_r13 := Regs.R[X86_R13];
+  FreeBSDRegs.r_r14 := Regs.R[X86_R14];
+  FreeBSDRegs.r_r15 := Regs.R[X86_R15];
+  FreeBSDRegs.r_rip := Regs.PC;
+  FreeBSDRegs.r_rflags := Regs.Flags;
   {$ENDIF}
 
   {$IFDEF CPUI386}
-  FreeBSDRegs.r_eax := Regs.EAX;
-  FreeBSDRegs.r_ebx := Regs.EBX;
-  FreeBSDRegs.r_ecx := Regs.ECX;
-  FreeBSDRegs.r_edx := Regs.EDX;
-  FreeBSDRegs.r_esi := Regs.ESI;
-  FreeBSDRegs.r_edi := Regs.EDI;
-  FreeBSDRegs.r_ebp := Regs.EBP;
-  FreeBSDRegs.r_esp := Regs.ESP;
-  FreeBSDRegs.r_eip := Regs.EIP;
-  FreeBSDRegs.r_eflags := Regs.EFLAGS;
+  FreeBSDRegs.r_eax := Regs.R[I386_EAX];
+  FreeBSDRegs.r_ebx := Regs.R[I386_EBX];
+  FreeBSDRegs.r_ecx := Regs.R[I386_ECX];
+  FreeBSDRegs.r_edx := Regs.R[I386_EDX];
+  FreeBSDRegs.r_esi := Regs.R[I386_ESI];
+  FreeBSDRegs.r_edi := Regs.R[I386_EDI];
+  FreeBSDRegs.r_ebp := Regs.R[I386_EBP];
+  FreeBSDRegs.r_esp := Regs.SP;
+  FreeBSDRegs.r_eip := Regs.PC;
+  FreeBSDRegs.r_eflags := Regs.Flags;
   {$ENDIF}
 
   if ptrace(PT_SETREGS, FPID, @FreeBSDRegs, 0) = -1 then
@@ -1058,18 +1091,18 @@ begin
   end;
 
   {$IFDEF CPUX86_64}
-  BreakpointAddr := Regs.RIP - 1;
+  BreakpointAddr := Regs.PC - 1;
   {$ENDIF}
   {$IFDEF CPUI386}
-  BreakpointAddr := Regs.EIP - 1;
+  BreakpointAddr := Regs.PC - 1;
   {$ENDIF}
 
   FLastBreakpointAddr := BreakpointAddr;
   {$IFDEF CPUX86_64}
-  FLastBreakpointRBP := Regs.RBP;
+  FLastBreakpointRBP := Regs.R[X86_RBP];
   {$ENDIF}
   {$IFDEF CPUI386}
-  FLastBreakpointRBP := Regs.EBP;
+  FLastBreakpointRBP := Regs.R[I386_EBP];
   {$ENDIF}
 
   Idx := FindBreakpoint(BreakpointAddr);
@@ -1084,10 +1117,10 @@ begin
 
   { Back up instruction pointer }
   {$IFDEF CPUX86_64}
-  Regs.RIP := BreakpointAddr;
+  Regs.PC := BreakpointAddr;
   {$ENDIF}
   {$IFDEF CPUI386}
-  Regs.EIP := BreakpointAddr;
+  Regs.PC := BreakpointAddr;
   {$ENDIF}
 
   if not SetRegisters(Regs) then
@@ -1118,10 +1151,10 @@ begin
   if not GetRegisters(Regs) then
     Exit;
   {$IFDEF CPUX86_64}
-  PC := Regs.RIP;
+  PC := Regs.PC;
   {$ENDIF}
   {$IFDEF CPUI386}
-  PC := Regs.EIP;
+  PC := Regs.PC;
   {$ENDIF}
   Idx := FindBreakpoint(PC);
   if (Idx < 0) or not FBreakpoints[Idx].Active then
@@ -1275,10 +1308,10 @@ begin
   if not FAttached then Exit;
   if not GetRegisters(Regs) then Exit;
   {$IFDEF CPUX86_64}
-  Result := Regs.RIP;
+  Result := Regs.PC;
   {$ENDIF}
   {$IFDEF CPUI386}
-  Result := Regs.EIP;
+  Result := Regs.PC;
   {$ENDIF}
 end;
 
@@ -1290,10 +1323,10 @@ begin
   if not FAttached then Exit;
   if not GetRegisters(Regs) then Exit;
   {$IFDEF CPUX86_64}
-  Result := Regs.RBP;
+  Result := Regs.R[X86_RBP];
   {$ENDIF}
   {$IFDEF CPUI386}
-  Result := Regs.EBP;
+  Result := Regs.R[I386_EBP];
   {$ENDIF}
 end;
 
@@ -1512,7 +1545,7 @@ begin
     Exit;
   end;
 
-  SentinelAddr := SavedRegs.RIP;
+  SentinelAddr := SavedRegs.PC;
 
   if not ReadCodeByte(SentinelAddr, OrigByte) then
   begin
@@ -1526,7 +1559,7 @@ begin
     Exit;
   end;
 
-  NewRSP := (SavedRegs.RSP - 128 - 8) and QWord($FFFFFFFFFFFFFFF0);
+  NewRSP := (SavedRegs.SP - 128 - 8) and QWord($FFFFFFFFFFFFFFF0);
 
   ResultBufAddr := 0;
   if ManagedReturn then
@@ -1551,11 +1584,11 @@ begin
   end;
 
   NewRegs := SavedRegs;
-  NewRegs.RIP := MethodAddr;
-  NewRegs.RSP := NewRSP;
-  NewRegs.RDI := SelfPtr;
+  NewRegs.PC := MethodAddr;
+  NewRegs.SP := NewRSP;
+  NewRegs.R[X86_RDI] := SelfPtr;
   if ManagedReturn then
-    NewRegs.RSI := ResultBufAddr;
+    NewRegs.R[X86_RSI] := ResultBufAddr;
 
   if not SetRegisters(NewRegs) then
   begin
@@ -1596,11 +1629,11 @@ begin
 
     if not GetRegisters(RetRegs) then
       Break;
-    StoppedAddr := RetRegs.RIP - 1;
+    StoppedAddr := RetRegs.PC - 1;
 
     if StoppedAddr = SentinelAddr then
     begin
-      RetValue := RetRegs.RAX;
+      RetValue := RetRegs.R[X86_RAX];
       if ManagedReturn then
         RetValue := ResultBufAddr;
       Result := True;
@@ -1613,7 +1646,7 @@ begin
       if gVerbose then
         WriteLn(StdErr, '[DEBUG] InjectCall: hit user breakpoint at $',
                 IntToHex(StoppedAddr, 16), ' — stepping past');
-      RetRegs.RIP := StoppedAddr;
+      RetRegs.PC := StoppedAddr;
       SetRegisters(RetRegs);
       WriteCodeByte(StoppedAddr, FBreakpoints[BpIdx].OriginalData);
       ptrace(PT_STEP, FPID, Pointer(1), 0);

@@ -10,8 +10,6 @@
 }
 unit pdr_symbols;
 
-{$mode objfpc}{$H+}
-
 interface
 
 uses
@@ -41,7 +39,7 @@ implementation
 
 constructor TSymbolResolver.Create(ADebugInfoReader: IDebugInfoReader);
 begin
-  inherited Create;
+  inherited Create();
   FDebugInfoReader := ADebugInfoReader;
 end;
 
@@ -54,7 +52,7 @@ end;
 
 function TSymbolResolver.GetGlobalVariables: TStringArray;
 begin
-  Result := FDebugInfoReader.GetGlobalVariables;
+  Result := FDebugInfoReader.GetGlobalVariables();
 end;
 
 function TSymbolResolver.FindType(TypeID: TTypeID; out TypeInfo: TTypeInfo): Boolean;

@@ -10,12 +10,11 @@
 }
 unit pdr_typesys;
 
-{$mode objfpc}{$H+}
-
 interface
 
 uses
-  Classes, SysUtils, Contnrs, opdf_types, opdf_demangle, pdr_ports;
+  Classes, SysUtils, Generics.Collections, Encoding.Utf16, opdf_types,
+  opdf_demangle, pdr_ports;
 
 type
   { Forward declarations }
@@ -23,8 +22,6 @@ type
 
   { Type Evaluator Interface - Strategy pattern }
   ITypeEvaluator = interface
-    ['{56789012-5678-5678-5678-567890123456}']
-
     { Evaluate a variable value from memory }
     function Evaluate(const VarInfo: TVariableInfo; const TypeInfo: TTypeInfo;
       ProcessController: IProcessController; TypeSystem: TTypeSystem): TVariableValue;
@@ -34,7 +31,7 @@ type
   end;
 
   { Primitive Type Evaluator - handles Integer, Boolean, Char, etc. }
-  TPrimitiveEvaluator = class(TInterfacedObject, ITypeEvaluator)
+  TPrimitiveEvaluator = class(TObject, ITypeEvaluator)
   public
     function Evaluate(const VarInfo: TVariableInfo; const TypeInfo: TTypeInfo;
       ProcessController: IProcessController; TypeSystem: TTypeSystem): TVariableValue;
@@ -42,7 +39,7 @@ type
   end;
 
   { ShortString Type Evaluator }
-  TShortStringEvaluator = class(TInterfacedObject, ITypeEvaluator)
+  TShortStringEvaluator = class(TObject, ITypeEvaluator)
   public
     function Evaluate(const VarInfo: TVariableInfo; const TypeInfo: TTypeInfo;
       ProcessController: IProcessController; TypeSystem: TTypeSystem): TVariableValue;
@@ -50,7 +47,7 @@ type
   end;
 
   { AnsiString Type Evaluator }
-  TAnsiStringEvaluator = class(TInterfacedObject, ITypeEvaluator)
+  TAnsiStringEvaluator = class(TObject, ITypeEvaluator)
   public
     function Evaluate(const VarInfo: TVariableInfo; const TypeInfo: TTypeInfo;
       ProcessController: IProcessController; TypeSystem: TTypeSystem): TVariableValue;
@@ -58,7 +55,7 @@ type
   end;
 
   { UnicodeString Type Evaluator }
-  TUnicodeStringEvaluator = class(TInterfacedObject, ITypeEvaluator)
+  TUnicodeStringEvaluator = class(TObject, ITypeEvaluator)
   public
     function Evaluate(const VarInfo: TVariableInfo; const TypeInfo: TTypeInfo;
       ProcessController: IProcessController; TypeSystem: TTypeSystem): TVariableValue;
@@ -66,7 +63,7 @@ type
   end;
 
   { Class Type Evaluator }
-  TClassEvaluator = class(TInterfacedObject, ITypeEvaluator)
+  TClassEvaluator = class(TObject, ITypeEvaluator)
   public
     function Evaluate(const VarInfo: TVariableInfo; const TypeInfo: TTypeInfo;
       ProcessController: IProcessController; TypeSystem: TTypeSystem): TVariableValue;
@@ -74,7 +71,7 @@ type
   end;
 
   { Static Array Type Evaluator }
-  TStaticArrayEvaluator = class(TInterfacedObject, ITypeEvaluator)
+  TStaticArrayEvaluator = class(TObject, ITypeEvaluator)
   public
     function Evaluate(const VarInfo: TVariableInfo; const TypeInfo: TTypeInfo;
       ProcessController: IProcessController; TypeSystem: TTypeSystem): TVariableValue;
@@ -82,7 +79,7 @@ type
   end;
 
   { Dynamic Array Type Evaluator }
-  TDynamicArrayEvaluator = class(TInterfacedObject, ITypeEvaluator)
+  TDynamicArrayEvaluator = class(TObject, ITypeEvaluator)
   public
     function Evaluate(const VarInfo: TVariableInfo; const TypeInfo: TTypeInfo;
       ProcessController: IProcessController; TypeSystem: TTypeSystem): TVariableValue;
@@ -92,7 +89,7 @@ type
   { Open Array Type Evaluator - open-array parameters carry no heap header;
     the element count comes from the companion '_high' slot (VarInfo.CompanionAddr)
     and the data pointer is read from VarInfo.Address. }
-  TOpenArrayEvaluator = class(TInterfacedObject, ITypeEvaluator)
+  TOpenArrayEvaluator = class(TObject, ITypeEvaluator)
   public
     function Evaluate(const VarInfo: TVariableInfo; const TypeInfo: TTypeInfo;
       ProcessController: IProcessController; TypeSystem: TTypeSystem): TVariableValue;
@@ -100,7 +97,7 @@ type
   end;
 
   { Float Type Evaluator - handles Single, Double, Extended }
-  TFloatEvaluator = class(TInterfacedObject, ITypeEvaluator)
+  TFloatEvaluator = class(TObject, ITypeEvaluator)
   public
     function Evaluate(const VarInfo: TVariableInfo; const TypeInfo: TTypeInfo;
       ProcessController: IProcessController; TypeSystem: TTypeSystem): TVariableValue;
@@ -108,7 +105,7 @@ type
   end;
 
   { Pointer Type Evaluator }
-  TPointerEvaluator = class(TInterfacedObject, ITypeEvaluator)
+  TPointerEvaluator = class(TObject, ITypeEvaluator)
   public
     function Evaluate(const VarInfo: TVariableInfo; const TypeInfo: TTypeInfo;
       ProcessController: IProcessController; TypeSystem: TTypeSystem): TVariableValue;
@@ -116,7 +113,7 @@ type
   end;
 
   { Record Type Evaluator }
-  TRecordEvaluator = class(TInterfacedObject, ITypeEvaluator)
+  TRecordEvaluator = class(TObject, ITypeEvaluator)
   public
     function Evaluate(const VarInfo: TVariableInfo; const TypeInfo: TTypeInfo;
       ProcessController: IProcessController; TypeSystem: TTypeSystem): TVariableValue;
@@ -124,7 +121,7 @@ type
   end;
 
   { Enum Type Evaluator }
-  TEnumEvaluator = class(TInterfacedObject, ITypeEvaluator)
+  TEnumEvaluator = class(TObject, ITypeEvaluator)
   public
     function Evaluate(const VarInfo: TVariableInfo; const TypeInfo: TTypeInfo;
       ProcessController: IProcessController; TypeSystem: TTypeSystem): TVariableValue;
@@ -132,7 +129,7 @@ type
   end;
 
   { Set Type Evaluator - decodes a bitfield using the base enum's member names }
-  TSetEvaluator = class(TInterfacedObject, ITypeEvaluator)
+  TSetEvaluator = class(TObject, ITypeEvaluator)
   public
     function Evaluate(const VarInfo: TVariableInfo; const TypeInfo: TTypeInfo;
       ProcessController: IProcessController; TypeSystem: TTypeSystem): TVariableValue;
@@ -140,7 +137,7 @@ type
   end;
 
   { Interface Type Evaluator - displays interface pointer value }
-  TInterfaceEvaluator = class(TInterfacedObject, ITypeEvaluator)
+  TInterfaceEvaluator = class(TObject, ITypeEvaluator)
   public
     function Evaluate(const VarInfo: TVariableInfo; const TypeInfo: TTypeInfo;
       ProcessController: IProcessController; TypeSystem: TTypeSystem): TVariableValue;
@@ -150,29 +147,29 @@ type
   { Type System - manages type evaluators }
   TTypeSystem = class
   private
-    FEvaluators: TInterfaceList;
+    FEvaluators: TList<ITypeEvaluator>;
     FProcessController: IProcessController;
     FDebugInfoReader: IDebugInfoReader;
-    FEvalDepth: Integer;
-    FOverrideRBP: QWord;
-    FOverrideRIP: QWord;
+    FEvalDepth: Int;
+    FOverrideRBP: UInt64;
+    FOverrideRIP: UInt64;
 
-    function GetEffectiveRBP: QWord;
-    function GetEffectiveRIP: QWord;
+    function GetEffectiveRBP: UInt64;
+    function GetEffectiveRIP: UInt64;
 
     { Resolve dot-notation field access (e.g. MyShape.FName) }
     function ResolveFieldAccess(const BaseName, FieldPath: String): TVariableValue;
 
     { Resolve a property name on a class instance, walking the inheritance chain }
     function ResolveClassProperty(const ClassTypeInfo: TTypeInfo;
-      InstancePtr: QWord; const PropName: String): TVariableValue;
+      InstancePtr: UInt64; const PropName: String): TVariableValue;
 
     { Inject a call to the RTL release routine for a +1 transient an injected
       property getter returned (direct-ptr managed return).  Maps the property
       category to a TRuntimeHelperKind, resolves the routine's address from the
       OPDF, and injects release(Ptr).  A no-op when the binary carries no
       matching recRuntimeHelper. }
-    procedure ReleaseInjectedTransient(Category: TTypeCategory; Ptr: QWord);
+    procedure ReleaseInjectedTransient(Category: TTypeCategory; Ptr: UInt64);
   public
     constructor Create(AProcessController: IProcessController; ADebugInfoReader: IDebugInfoReader);
     destructor Destroy; override;
@@ -182,7 +179,7 @@ type
       Size=0 (the recArray record stores no size), so compute it from its
       bounds × element size, recursing for nested static arrays.  Dynamic /
       open arrays are pointer-sized.  Returns 0 for variable/unsized types. }
-    function TypeStorageSize(const TypeInfo: TTypeInfo): Cardinal;
+    function TypeStorageSize(const TypeInfo: TTypeInfo): UInt32;
 
     { Register a type evaluator }
     procedure RegisterEvaluator(Evaluator: ITypeEvaluator);
@@ -201,8 +198,8 @@ type
     function ResolveFieldAddress(const BaseName, FieldPath: String;
       out FieldInfo: TVariableInfo; out ErrorMsg: String): Boolean;
 
-    property OverrideRBP: QWord read FOverrideRBP write FOverrideRBP;
-    property OverrideRIP: QWord read FOverrideRIP write FOverrideRIP;
+    property OverrideRBP: UInt64 read FOverrideRBP write FOverrideRBP;
+    property OverrideRIP: UInt64 read FOverrideRIP write FOverrideRIP;
   end;
 
 { Format a class constant value for display }
@@ -211,24 +208,24 @@ function FormatClassConst(const C: TDebuggerClassConst): String;
 { Read a pointer-sized value from target memory (used for indirect and
   parent-frame location expressions; shared with the engine). }
 function ReadPointerValue(ProcessController: IProcessController;
-  Address: QWord; PtrSize: Byte; out Value: QWord): Boolean;
+  Address: UInt64; PtrSize: Byte; out Value: UInt64): Boolean;
 
 implementation
 
 function ReadPointerValue(ProcessController: IProcessController;
-  Address: QWord; PtrSize: Byte; out Value: QWord): Boolean;
+  Address: UInt64; PtrSize: Byte; out Value: UInt64): Boolean;
 var
   Buf: array[0..7] of Byte;
 begin
   Result := False;
   Value := 0;
-  FillChar(Buf, SizeOf(Buf), 0);
-  if not ProcessController.ReadMemory(Address, PtrSize, Buf) then
+  FillByte(Buf, SizeOf(Buf), 0);
+  if not ProcessController.ReadMemory(Address, PtrSize, @Buf) then
     Exit;
   if PtrSize = 4 then
-    Value := PDWord(@Buf)^
+    Value := PUInt32(@Buf)^
   else
-    Value := PQWord(@Buf)^;
+    Value := PUInt64(@Buf)^;
   Result := True;
 end;
 
@@ -245,7 +242,7 @@ function TPrimitiveEvaluator.Evaluate(const VarInfo: TVariableInfo;
 var
   Buffer: array[0..7] of Byte;
   Value: Int64;
-  UValue: QWord;
+  UValue: UInt64;
 begin
   // Use demangled name for display
   Result.Name := TFPCDemangler.Demangle(VarInfo.Name);
@@ -254,9 +251,9 @@ begin
   Result.IsValid := False;
 
   // Read memory at variable address
-  FillChar(Buffer, SizeOf(Buffer), 0);
+  FillByte(Buffer, SizeOf(Buffer), 0);
 
-  if not ProcessController.ReadMemory(VarInfo.Address, TypeInfo.Size, Buffer) then
+  if not ProcessController.ReadMemory(VarInfo.Address, TypeInfo.Size, @Buffer) then
   begin
     Result.Value := '<error: failed to read memory>';
     Exit;
@@ -267,10 +264,10 @@ begin
   begin
     // Signed integer
     case TypeInfo.Size of
-      1: Value := ShortInt(Buffer[0]);
-      2: Value := SmallInt(PWord(@Buffer)^);
-      4: Value := LongInt(PDWord(@Buffer)^);
-      8: Value := Int64(PQWord(@Buffer)^);
+      1: Value := Int8(Buffer[0]);
+      2: Value := Int16(PUInt16(@Buffer)^);
+      4: Value := Int32(PUInt32(@Buffer)^);
+      8: Value := Int64(PUInt64(@Buffer)^);
     else
       Result.Value := '<error: unsupported size>';
       Exit;
@@ -283,9 +280,9 @@ begin
     // Unsigned integer or Boolean
     case TypeInfo.Size of
       1: UValue := Byte(Buffer[0]);
-      2: UValue := Word(PWord(@Buffer)^);
-      4: UValue := DWord(PDWord(@Buffer)^);
-      8: UValue := QWord(PQWord(@Buffer)^);
+      2: UValue := UInt16(PUInt16(@Buffer)^);
+      4: UValue := UInt32(PUInt32(@Buffer)^);
+      8: UValue := UInt64(PUInt64(@Buffer)^);
     else
       Result.Value := '<error: unsupported size>';
       Exit;
@@ -326,7 +323,7 @@ var
   Buffer: array[0..255] of Byte;
   Len: Byte;
   Str: String;
-  I: Integer;
+  I: Int;
 begin
   Result.Name := TFPCDemangler.Demangle(VarInfo.Name);
   Result.TypeName := TypeInfo.Name;
@@ -335,9 +332,9 @@ begin
 
   // ShortString format: [length byte][data bytes]
   // Read length byte + max possible data
-  FillChar(Buffer, SizeOf(Buffer), 0);
+  FillByte(Buffer, SizeOf(Buffer), 0);
 
-  if not ProcessController.ReadMemory(VarInfo.Address, TypeInfo.MaxLength + 1, Buffer) then
+  if not ProcessController.ReadMemory(VarInfo.Address, TypeInfo.MaxLength + 1, @Buffer) then
   begin
     Result.Value := '<error: failed to read memory>';
     Exit;
@@ -356,7 +353,7 @@ begin
   // Extract string data
   SetLength(Str, Len);
   for I := 0 to Len - 1 do
-    Str[I + 1] := Chr(Buffer[I + 1]);
+    Str[I] := Buffer[I + 1];
 
   Result.Value := '''' + Str + '''';  // Manually add quotes
   Result.IsValid := True;
@@ -376,12 +373,12 @@ function TAnsiStringEvaluator.Evaluate(const VarInfo: TVariableInfo;
   const TypeInfo: TTypeInfo; ProcessController: IProcessController;
   TypeSystem: TTypeSystem): TVariableValue;
 var
-  StringPtr: QWord;
+  StringPtr: UInt64;
   HeaderBuf: array[0..15] of Byte;
-  Len: LongInt;
+  Len: Int32;
   DataBuf: array of Byte;
   Str: String;
-  I: Integer;
+  I: Int;
   PtrSize: Byte;
 begin
   Result.Name := TFPCDemangler.Demangle(VarInfo.Name);
@@ -389,7 +386,7 @@ begin
   Result.Address := VarInfo.Address;
   Result.IsValid := False;
 
-  PtrSize := TypeSystem.FDebugInfoReader.GetPointerSize;
+  PtrSize := TypeSystem.FDebugInfoReader.GetPointerSize();
   if PtrSize = 0 then PtrSize := 8;
 
   if not ReadPointerValue(ProcessController, VarInfo.Address, PtrSize, StringPtr) then
@@ -407,15 +404,15 @@ begin
   end;
 
   // Read length using compiler-supplied offset
-  FillChar(HeaderBuf, SizeOf(HeaderBuf), 0);
-  if not ProcessController.ReadMemory(QWord(Int64(StringPtr) + TypeInfo.StrLengthOffset),
-       SizeOf(LongInt), HeaderBuf) then
+  FillByte(HeaderBuf, SizeOf(HeaderBuf), 0);
+  if not ProcessController.ReadMemory(UInt64(Int64(StringPtr) + TypeInfo.StrLengthOffset),
+       SizeOf(Int32), @HeaderBuf) then
   begin
     Result.Value := '<error: failed to read string header>';
     Exit;
   end;
 
-  Len := PLongInt(@HeaderBuf)^;
+  Len := PInt32(@HeaderBuf)^;
 
   // Sanity check (limit to 64KB)
   if (Len < 0) or (Len > 65536) then
@@ -428,7 +425,7 @@ begin
   SetLength(DataBuf, Len);
   if Len > 0 then
   begin
-    if not ProcessController.ReadMemory(StringPtr, Len, DataBuf[0]) then
+    if not ProcessController.ReadMemory(StringPtr, Len, @DataBuf[0]) then
     begin
       Result.Value := '<error: failed to read string data>';
       Exit;
@@ -438,7 +435,7 @@ begin
   // Convert to Pascal string
   SetLength(Str, Len);
   for I := 0 to Len - 1 do
-    Str[I + 1] := Chr(DataBuf[I]);
+    Str[I] := DataBuf[I];
 
   Result.Value := '''' + Str + '''';  // Manually add quotes
   Result.IsValid := True;
@@ -456,12 +453,10 @@ function TUnicodeStringEvaluator.Evaluate(const VarInfo: TVariableInfo;
   const TypeInfo: TTypeInfo; ProcessController: IProcessController;
   TypeSystem: TTypeSystem): TVariableValue;
 var
-  StringPtr: QWord;
+  StringPtr: UInt64;
   HeaderBuf: array[0..15] of Byte;
-  Len: LongInt;
+  Len: Int32;
   DataBuf: array of Byte;
-  WideStr: UnicodeString;
-  I: Integer;
   PtrSize: Byte;
 begin
   Result.Name := TFPCDemangler.Demangle(VarInfo.Name);
@@ -469,7 +464,7 @@ begin
   Result.Address := VarInfo.Address;
   Result.IsValid := False;
 
-  PtrSize := TypeSystem.FDebugInfoReader.GetPointerSize;
+  PtrSize := TypeSystem.FDebugInfoReader.GetPointerSize();
   if PtrSize = 0 then PtrSize := 8;
 
   if not ReadPointerValue(ProcessController, VarInfo.Address, PtrSize, StringPtr) then
@@ -487,15 +482,15 @@ begin
   end;
 
   // Read length using compiler-supplied offset
-  FillChar(HeaderBuf, SizeOf(HeaderBuf), 0);
-  if not ProcessController.ReadMemory(QWord(Int64(StringPtr) + TypeInfo.StrLengthOffset),
-       SizeOf(LongInt), HeaderBuf) then
+  FillByte(HeaderBuf, SizeOf(HeaderBuf), 0);
+  if not ProcessController.ReadMemory(UInt64(Int64(StringPtr) + TypeInfo.StrLengthOffset),
+       SizeOf(Int32), @HeaderBuf) then
   begin
     Result.Value := '<error: failed to read string header>';
     Exit;
   end;
 
-  Len := PLongInt(@HeaderBuf)^;
+  Len := PInt32(@HeaderBuf)^;
 
   // Sanity check (limit to 32K characters = 64KB)
   if (Len < 0) or (Len > 32768) then
@@ -508,19 +503,18 @@ begin
   SetLength(DataBuf, Len * 2);
   if Len > 0 then
   begin
-    if not ProcessController.ReadMemory(StringPtr, Len * 2, DataBuf[0]) then
+    if not ProcessController.ReadMemory(StringPtr, Len * 2, @DataBuf[0]) then
     begin
       Result.Value := '<error: failed to read string data>';
       Exit;
     end;
   end;
 
-  // Convert to UnicodeString
-  SetLength(WideStr, Len);
-  for I := 0 to Len - 1 do
-    WideStr[I + 1] := WideChar(PWord(@DataBuf[I * 2])^);
-
-  Result.Value := '''' + UTF8Encode(WideStr) + '''';  // Manually add quotes
+  // UTF-16 code units to UTF-8
+  if Len > 0 then
+    Result.Value := '''' + Utf16Decode(@DataBuf[0], Len) + ''''
+  else
+    Result.Value := '''''';
   Result.IsValid := True;
 end;
 
@@ -537,17 +531,17 @@ begin
   end;
 end;
 
-function FormatInjectedReturnValue(RetVal: QWord; TypeID: TTypeID;
+function FormatInjectedReturnValue(RetVal: UInt64; TypeID: TTypeID;
   IsManaged: Boolean; RetIsDirectPtr: Boolean;
   ProcessController: IProcessController;
   TypeSystem: TTypeSystem): String;
 var
   PropTypeInfo: TTypeInfo;
-  StringPtr: QWord;
+  StringPtr: UInt64;
   HeaderBuf: array[0..7] of Byte;
-  Len: LongInt;
+  Len: Int32;
   DataBuf: array of Byte;
-  I: Integer;
+  I: Int;
   IntVal: Int64;
 begin
   Result := '<error>';
@@ -568,7 +562,7 @@ begin
     if RetIsDirectPtr then
       StringPtr := RetVal
     else if not ReadPointerValue(ProcessController, RetVal,
-         TypeSystem.FDebugInfoReader.GetPointerSize, StringPtr) then
+         TypeSystem.FDebugInfoReader.GetPointerSize(), StringPtr) then
       Exit;
     if StringPtr = 0 then
     begin
@@ -576,20 +570,20 @@ begin
       Exit;
     end;
     { Read AnsiString length using compiler-supplied header offset }
-    FillChar(HeaderBuf, SizeOf(HeaderBuf), 0);
-    if not ProcessController.ReadMemory(QWord(Int64(StringPtr) + PropTypeInfo.StrLengthOffset),
-         SizeOf(LongInt), HeaderBuf) then
+    FillByte(HeaderBuf, SizeOf(HeaderBuf), 0);
+    if not ProcessController.ReadMemory(UInt64(Int64(StringPtr) + PropTypeInfo.StrLengthOffset),
+         SizeOf(Int32), @HeaderBuf) then
       Exit;
-    Len := PLongInt(@HeaderBuf)^;
+    Len := PInt32(@HeaderBuf)^;
     if (Len < 0) or (Len > 65536) then
       Exit;
     SetLength(DataBuf, Len);
     if Len > 0 then
-      if not ProcessController.ReadMemory(StringPtr, Len, DataBuf[0]) then
+      if not ProcessController.ReadMemory(StringPtr, Len, @DataBuf[0]) then
         Exit;
     SetLength(Result, Len);
     for I := 0 to Len - 1 do
-      Result[I + 1] := Chr(DataBuf[I]);
+      Result[I] := DataBuf[I];
     Result := '''' + Result + '''';
   end
   else
@@ -605,9 +599,9 @@ begin
       else if PropTypeInfo.IsSigned then
       begin
         case PropTypeInfo.Size of
-          1: IntVal := ShortInt(RetVal and $FF);
-          2: IntVal := SmallInt(RetVal and $FFFF);
-          4: IntVal := LongInt(RetVal and $FFFFFFFF);
+          1: IntVal := Int8(RetVal and $FF);
+          2: IntVal := Int16(RetVal and $FFFF);
+          4: IntVal := Int32(RetVal and $FFFFFFFF);
         else
           IntVal := Int64(RetVal);
         end;
@@ -650,8 +644,8 @@ function TClassEvaluator.Evaluate(const VarInfo: TVariableInfo;
   const TypeInfo: TTypeInfo; ProcessController: IProcessController;
   TypeSystem: TTypeSystem): TVariableValue;
 var
-  InstancePtr: QWord;
-  I: Integer;
+  InstancePtr: UInt64;
+  I: Int;
   FieldInfo: TVariableInfo;
   FieldValue: TVariableValue;
   FieldOutput: String;
@@ -669,7 +663,7 @@ begin
     Exit;
   end;
 
-  PtrSize := TypeSystem.FDebugInfoReader.GetPointerSize;
+  PtrSize := TypeSystem.FDebugInfoReader.GetPointerSize();
   if PtrSize = 0 then PtrSize := 8;
 
   if not ReadPointerValue(ProcessController, VarInfo.Address, PtrSize, InstancePtr) then
@@ -690,7 +684,7 @@ begin
   FieldOutput := '';
   for I := 0 to High(TypeInfo.ClassInfo^.ClassVars) do
   begin
-    FillChar(FieldInfo, SizeOf(FieldInfo), 0);
+    FieldInfo := EmptyVariableInfo();
     FieldInfo.Name    := TypeInfo.ClassInfo^.ClassVars[I].Name;
     FieldInfo.TypeID  := TypeInfo.ClassInfo^.ClassVars[I].TypeID;
     FieldInfo.Address := TypeInfo.ClassInfo^.ClassVars[I].Address;
@@ -716,7 +710,7 @@ begin
   // Instance fields
   for I := 0 to High(TypeInfo.ClassInfo^.Fields) do
   begin
-    FillChar(FieldInfo, SizeOf(FieldInfo), 0);
+    FieldInfo := EmptyVariableInfo();
     FieldInfo.Name := TypeInfo.ClassInfo^.Fields[I].Name;
     FieldInfo.TypeID := TypeInfo.ClassInfo^.Fields[I].TypeID;
     FieldInfo.Address := InstancePtr + TypeInfo.ClassInfo^.Fields[I].Offset;
@@ -785,8 +779,8 @@ function TStaticArrayEvaluator.Evaluate(const VarInfo: TVariableInfo;
   const TypeInfo: TTypeInfo; ProcessController: IProcessController;
   TypeSystem: TTypeSystem): TVariableValue;
 var
-  I, ElementCount, MaxElements: Integer;
-  ElementSize: Cardinal;
+  I, ElementCount, MaxElements: Int;
+  ElementSize: UInt32;
   ElementTypeInfo: TTypeInfo;
   ElementVarInfo: TVariableInfo;
   ElementValue: TVariableValue;
@@ -812,7 +806,7 @@ begin
     Exit;
   end;
 
-  ElementCount := Integer(TypeInfo.Bounds[0].UpperBound - TypeInfo.Bounds[0].LowerBound + 1);
+  ElementCount := Int(TypeInfo.Bounds[0].UpperBound - TypeInfo.Bounds[0].LowerBound + 1);
   if ElementCount < 0 then ElementCount := 0;
 
   { Limit to first 10 elements for display }
@@ -835,7 +829,7 @@ begin
   begin
     ElementVarInfo.Name := 'Element' + IntToStr(I);
     ElementVarInfo.TypeID := TypeInfo.ElementTypeID;
-    ElementVarInfo.Address := VarInfo.Address + (I * ElementSize);
+    ElementVarInfo.Address := VarInfo.Address + UInt64(I * ElementSize);
     ElementVarInfo.LocationExpr := 0;
     ElementVarInfo.LocationData := 0;
 
@@ -867,11 +861,11 @@ function TDynamicArrayEvaluator.Evaluate(const VarInfo: TVariableInfo;
 var
   PointerBuf: array[0..7] of Byte;
   HighBuf: array[0..7] of Byte;
-  ArrayPtr: QWord;
-  ArrayLength: LongInt;
+  ArrayPtr: UInt64;
+  ArrayLength: Int32;
   PtrSize: Byte;
-  I, MaxElements: Integer;
-  ElementSize: Cardinal;
+  I, MaxElements: Int;
+  ElementSize: UInt32;
   ElementTypeInfo: TTypeInfo;
   ElementVarInfo: TVariableInfo;
   ElementValue: TVariableValue;
@@ -883,21 +877,21 @@ begin
   Result.IsValid := False;
 
   { Get pointer/SizeInt size from debug info (4 for 32-bit, 8 for 64-bit) }
-  PtrSize := TypeSystem.FDebugInfoReader.GetPointerSize;
+  PtrSize := TypeSystem.FDebugInfoReader.GetPointerSize();
   if PtrSize = 0 then PtrSize := 8; { Default to 64-bit }
 
   { Read pointer to array data }
-  FillChar(PointerBuf, SizeOf(PointerBuf), 0);
-  if not ProcessController.ReadMemory(VarInfo.Address, PtrSize, PointerBuf) then
+  FillByte(PointerBuf, SizeOf(PointerBuf), 0);
+  if not ProcessController.ReadMemory(VarInfo.Address, PtrSize, @PointerBuf) then
   begin
     Result.Value := '<error: failed to read array pointer>';
     Exit;
   end;
 
   if PtrSize = 4 then
-    ArrayPtr := PDWord(@PointerBuf)^
+    ArrayPtr := PUInt32(@PointerBuf)^
   else
-    ArrayPtr := PQWord(@PointerBuf)^;
+    ArrayPtr := PUInt64(@PointerBuf)^;
 
   { Nil array }
   if ArrayPtr = 0 then
@@ -914,36 +908,36 @@ begin
                                length is the Int32 at ArrayPtr - 4.
     neither                  → FPC convention; high index (Length - 1)
                                as SizeInt at ArrayPtr - PtrSize. }
-  FillChar(HighBuf, SizeOf(HighBuf), 0);
-  if TypeSystem.FDebugInfoReader.DynArrayLen64 then
+  FillByte(HighBuf, SizeOf(HighBuf), 0);
+  if TypeSystem.FDebugInfoReader.DynArrayLen64() then
   begin
-    if not ProcessController.ReadMemory(ArrayPtr - 8, 8, HighBuf) then
+    if not ProcessController.ReadMemory(ArrayPtr - 8, 8, @HighBuf) then
     begin
       Result.Value := '<error: failed to read array length>';
       Exit;
     end;
-    ArrayLength := LongInt(PInt64(@HighBuf)^);
+    ArrayLength := Int32(PInt64(@HighBuf)^);
   end
-  else if TypeSystem.FDebugInfoReader.DynArrayLen32 then
+  else if TypeSystem.FDebugInfoReader.DynArrayLen32() then
   begin
-    if not ProcessController.ReadMemory(ArrayPtr - 4, 4, HighBuf) then
+    if not ProcessController.ReadMemory(ArrayPtr - 4, 4, @HighBuf) then
     begin
       Result.Value := '<error: failed to read array length>';
       Exit;
     end;
-    ArrayLength := PLongInt(@HighBuf)^;
+    ArrayLength := PInt32(@HighBuf)^;
   end
   else
   begin
-    if not ProcessController.ReadMemory(ArrayPtr - PtrSize, PtrSize, HighBuf) then
+    if not ProcessController.ReadMemory(ArrayPtr - PtrSize, PtrSize, @HighBuf) then
     begin
       Result.Value := '<error: failed to read array length>';
       Exit;
     end;
     if PtrSize = 4 then
-      ArrayLength := PLongInt(@HighBuf)^ + 1
+      ArrayLength := PInt32(@HighBuf)^ + 1
     else
-      ArrayLength := LongInt(PInt64(@HighBuf)^ + 1);
+      ArrayLength := Int32(PInt64(@HighBuf)^ + 1);
   end;
   if ArrayLength < 0 then ArrayLength := 0;
 
@@ -968,7 +962,7 @@ begin
   begin
     ElementVarInfo.Name := 'Element' + IntToStr(I);
     ElementVarInfo.TypeID := TypeInfo.ElementTypeID;
-    ElementVarInfo.Address := ArrayPtr + (I * ElementSize);
+    ElementVarInfo.Address := ArrayPtr + UInt64((I * ElementSize));
     ElementVarInfo.LocationExpr := 0;
     ElementVarInfo.LocationData := 0;
 
@@ -999,11 +993,11 @@ function TOpenArrayEvaluator.Evaluate(const VarInfo: TVariableInfo;
 var
   PointerBuf: array[0..7] of Byte;
   HighBuf: array[0..7] of Byte;
-  ArrayPtr: QWord;
-  ArrayLength: LongInt;
+  ArrayPtr: UInt64;
+  ArrayLength: Int32;
   PtrSize: Byte;
-  I, MaxElements: Integer;
-  ElementSize: Cardinal;
+  I, MaxElements: Int;
+  ElementSize: UInt32;
   ElementTypeInfo: TTypeInfo;
   ElementVarInfo: TVariableInfo;
   ElementValue: TVariableValue;
@@ -1014,22 +1008,22 @@ begin
   Result.Address := VarInfo.Address;
   Result.IsValid := False;
 
-  PtrSize := TypeSystem.FDebugInfoReader.GetPointerSize;
+  PtrSize := TypeSystem.FDebugInfoReader.GetPointerSize();
   if PtrSize = 0 then PtrSize := 8;
 
   { Open-array: the data slot (VarInfo.Address) holds the data pointer.
     There is NO heap header — the element count is High+1, read from the
     companion '_high' slot at VarInfo.CompanionAddr. }
-  FillChar(PointerBuf, SizeOf(PointerBuf), 0);
-  if not ProcessController.ReadMemory(VarInfo.Address, PtrSize, PointerBuf) then
+  FillByte(PointerBuf, SizeOf(PointerBuf), 0);
+  if not ProcessController.ReadMemory(VarInfo.Address, PtrSize, @PointerBuf) then
   begin
     Result.Value := '<error: failed to read open-array pointer>';
     Exit;
   end;
   if PtrSize = 4 then
-    ArrayPtr := PDWord(@PointerBuf)^
+    ArrayPtr := PUInt32(@PointerBuf)^
   else
-    ArrayPtr := PQWord(@PointerBuf)^;
+    ArrayPtr := PUInt64(@PointerBuf)^;
 
   if ArrayPtr = 0 then
   begin
@@ -1039,17 +1033,17 @@ begin
   end;
 
   { High index from the companion slot. }
-  FillChar(HighBuf, SizeOf(HighBuf), 0);
+  FillByte(HighBuf, SizeOf(HighBuf), 0);
   if (VarInfo.CompanionAddr = 0) or
-     (not ProcessController.ReadMemory(VarInfo.CompanionAddr, PtrSize, HighBuf)) then
+     (not ProcessController.ReadMemory(VarInfo.CompanionAddr, PtrSize, @HighBuf)) then
   begin
     Result.Value := '<error: failed to read open-array length>';
     Exit;
   end;
   if PtrSize = 4 then
-    ArrayLength := PLongInt(@HighBuf)^ + 1
+    ArrayLength := PInt32(@HighBuf)^ + 1
   else
-    ArrayLength := LongInt(PInt64(@HighBuf)^ + 1);
+    ArrayLength := Int32(PInt64(@HighBuf)^ + 1);
   if ArrayLength < 0 then ArrayLength := 0;
 
   if not TypeSystem.FDebugInfoReader.FindType(TypeInfo.ElementTypeID, ElementTypeInfo) then
@@ -1070,7 +1064,7 @@ begin
   begin
     ElementVarInfo.Name := 'Element' + IntToStr(I);
     ElementVarInfo.TypeID := TypeInfo.ElementTypeID;
-    ElementVarInfo.Address := ArrayPtr + (I * ElementSize);
+    ElementVarInfo.Address := ArrayPtr + UInt64((I * ElementSize));
     ElementVarInfo.LocationExpr := 0;
     ElementVarInfo.LocationData := 0;
 
@@ -1099,16 +1093,16 @@ function TFloatEvaluator.Evaluate(const VarInfo: TVariableInfo;
   TypeSystem: TTypeSystem): TVariableValue;
 var
   Buffer: array[0..9] of Byte;
-  SingleVal: Single;
-  DoubleVal: Double;
+  SingleVal: Float32;
+  DoubleVal: Float64;
 begin
   Result.Name := TFPCDemangler.Demangle(VarInfo.Name);
   Result.TypeName := TypeInfo.Name;
   Result.Address := VarInfo.Address;
   Result.IsValid := False;
 
-  FillChar(Buffer, SizeOf(Buffer), 0);
-  if not ProcessController.ReadMemory(VarInfo.Address, TypeInfo.Size, Buffer) then
+  FillByte(Buffer, SizeOf(Buffer), 0);
+  if not ProcessController.ReadMemory(VarInfo.Address, TypeInfo.Size, @Buffer) then
   begin
     Result.Value := '<error: failed to read memory>';
     Exit;
@@ -1116,16 +1110,16 @@ begin
 
   case TypeInfo.Size of
     4: begin  { Single }
-         SingleVal := PSingle(@Buffer)^;
+         SingleVal := PFloat32(@Buffer)^;
          Result.Value := FloatToStrF(SingleVal, ffGeneral, 7, 0);
        end;
     8: begin  { Double, Currency, Comp }
-         DoubleVal := PDouble(@Buffer)^;
+         DoubleVal := PFloat64(@Buffer)^;
          Result.Value := FloatToStrF(DoubleVal, ffGeneral, 15, 0);
        end;
     10: begin { Extended }
           { Extended is 10 bytes on x86, read as Double approximation }
-          DoubleVal := PExtended(@Buffer)^;
+          DoubleVal := PFloat64(@Buffer)^;
           Result.Value := FloatToStrF(DoubleVal, ffGeneral, 18, 0);
         end;
   else
@@ -1147,7 +1141,7 @@ function TPointerEvaluator.Evaluate(const VarInfo: TVariableInfo;
   const TypeInfo: TTypeInfo; ProcessController: IProcessController;
   TypeSystem: TTypeSystem): TVariableValue;
 var
-  PtrValue: QWord;
+  PtrValue: UInt64;
   TargetTypeInfo: TTypeInfo;
   TargetVarInfo: TVariableInfo;
   TargetValue: TVariableValue;
@@ -1158,7 +1152,7 @@ begin
   Result.Address := VarInfo.Address;
   Result.IsValid := False;
 
-  PtrSize := TypeSystem.FDebugInfoReader.GetPointerSize;
+  PtrSize := TypeSystem.FDebugInfoReader.GetPointerSize();
   if PtrSize = 0 then PtrSize := 8;
 
   if not ReadPointerValue(ProcessController, VarInfo.Address, PtrSize, PtrValue) then
@@ -1211,7 +1205,7 @@ function TRecordEvaluator.Evaluate(const VarInfo: TVariableInfo;
   const TypeInfo: TTypeInfo; ProcessController: IProcessController;
   TypeSystem: TTypeSystem): TVariableValue;
 var
-  I: Integer;
+  I: Int;
   FieldInfo: TVariableInfo;
   FieldValue: TVariableValue;
   FieldOutput: String;
@@ -1265,7 +1259,7 @@ function TEnumEvaluator.Evaluate(const VarInfo: TVariableInfo;
 var
   Buffer: array[0..7] of Byte;
   OrdValue: Int64;
-  I: Integer;
+  I: Int;
   MemberName: String;
 begin
   Result.Name := TFPCDemangler.Demangle(VarInfo.Name);
@@ -1274,8 +1268,8 @@ begin
   Result.IsValid := False;
 
   { Read ordinal value }
-  FillChar(Buffer, SizeOf(Buffer), 0);
-  if not ProcessController.ReadMemory(VarInfo.Address, TypeInfo.Size, Buffer) then
+  FillByte(Buffer, SizeOf(Buffer), 0);
+  if not ProcessController.ReadMemory(VarInfo.Address, TypeInfo.Size, @Buffer) then
   begin
     Result.Value := '<error: failed to read memory>';
     Exit;
@@ -1284,8 +1278,8 @@ begin
   { Extract value based on size }
   case TypeInfo.Size of
     1: OrdValue := Byte(Buffer[0]);
-    2: OrdValue := Word(PWord(@Buffer)^);
-    4: OrdValue := DWord(PDWord(@Buffer)^);
+    2: OrdValue := UInt16(PUInt16(@Buffer)^);
+    4: OrdValue := UInt32(PUInt32(@Buffer)^);
   else
     OrdValue := Byte(Buffer[0]);
   end;
@@ -1328,13 +1322,13 @@ var
   Buffer: array of Byte;
   BaseTypeInfo: TTypeInfo;
   HasBaseEnum: Boolean;
-  BitNum: Integer;
+  BitNum: Int;
   OrdValue: Int64;
-  I: Integer;
+  I: Int;
   MemberName: String;
   Members: String;
-  ByteIdx: Integer;
-  BitIdx: Integer;
+  ByteIdx: Int;
+  BitIdx: Int;
   First: Boolean;
 begin
   Result.Name := TFPCDemangler.Demangle(VarInfo.Name);
@@ -1350,8 +1344,8 @@ begin
   end;
 
   SetLength(Buffer, TypeInfo.Size);
-  FillChar(Buffer[0], TypeInfo.Size, 0);
-  if not ProcessController.ReadMemory(VarInfo.Address, TypeInfo.Size, Buffer[0]) then
+  FillByte(Buffer[0], TypeInfo.Size, 0);
+  if not ProcessController.ReadMemory(VarInfo.Address, TypeInfo.Size, @Buffer[0]) then
   begin
     Result.Value := '<error: failed to read memory>';
     Exit;
@@ -1364,7 +1358,7 @@ begin
 
   Members := '';
   First := True;
-  for BitNum := 0 to Integer(TypeInfo.Size) * 8 - 1 do
+  for BitNum := 0 to Int(TypeInfo.Size) * 8 - 1 do
   begin
     ByteIdx := BitNum div 8;
     BitIdx  := BitNum mod 8;
@@ -1415,7 +1409,7 @@ function TInterfaceEvaluator.Evaluate(const VarInfo: TVariableInfo;
   const TypeInfo: TTypeInfo; ProcessController: IProcessController;
   TypeSystem: TTypeSystem): TVariableValue;
 var
-  PtrValue: QWord;
+  PtrValue: UInt64;
   PtrSize: Byte;
 begin
   Result.Name := TFPCDemangler.Demangle(VarInfo.Name);
@@ -1423,7 +1417,7 @@ begin
   Result.Address := VarInfo.Address;
   Result.IsValid := False;
 
-  PtrSize := TypeSystem.FDebugInfoReader.GetPointerSize;
+  PtrSize := TypeSystem.FDebugInfoReader.GetPointerSize();
   if PtrSize = 0 then PtrSize := 8;
 
   if not ReadPointerValue(ProcessController, VarInfo.Address, PtrSize, PtrValue) then
@@ -1448,16 +1442,16 @@ end;
 constructor TTypeSystem.Create(AProcessController: IProcessController;
   ADebugInfoReader: IDebugInfoReader);
 begin
-  inherited Create;
+  inherited Create();
   FProcessController := AProcessController;
   FDebugInfoReader := ADebugInfoReader;
-  FEvaluators := TInterfaceList.Create;
+  FEvaluators := TList<ITypeEvaluator>.Create();
   FEvalDepth := 0;
   FOverrideRBP := 0;
   FOverrideRIP := 0;
 end;
 
-function TTypeSystem.TypeStorageSize(const TypeInfo: TTypeInfo): Cardinal;
+function TTypeSystem.TypeStorageSize(const TypeInfo: TTypeInfo): UInt32;
 var
   ElemInfo: TTypeInfo;
   Count: Int64;
@@ -1465,7 +1459,7 @@ begin
   { Dynamic / open arrays are pointer-sized in their enclosing storage. }
   if (TypeInfo.Category = tcArray) and TypeInfo.IsDynamic then
   begin
-    Result := FDebugInfoReader.GetPointerSize;
+    Result := FDebugInfoReader.GetPointerSize();
     if Result = 0 then Result := 8;
     Exit;
   end;
@@ -1477,7 +1471,7 @@ begin
     Count := TypeInfo.Bounds[0].UpperBound - TypeInfo.Bounds[0].LowerBound + 1;
     if Count < 0 then Count := 0;
     if FDebugInfoReader.FindType(TypeInfo.ElementTypeID, ElemInfo) then
-      Result := Cardinal(Count) * TypeStorageSize(ElemInfo)
+      Result := UInt32(Count) * TypeStorageSize(ElemInfo)
     else
       Result := 0;
     Exit;
@@ -1487,34 +1481,34 @@ begin
   Result := TypeInfo.Size;
 end;
 
-function TTypeSystem.GetEffectiveRBP: QWord;
+function TTypeSystem.GetEffectiveRBP: UInt64;
 begin
   if FOverrideRBP <> 0 then
     Result := FOverrideRBP
   else
   begin
-    Result := FProcessController.GetLastBreakpointRBP;
+    Result := FProcessController.GetLastBreakpointRBP();
     if Result = 0 then
-      Result := FProcessController.GetFrameBasePointer;
+      Result := FProcessController.GetFrameBasePointer();
   end;
 end;
 
-function TTypeSystem.GetEffectiveRIP: QWord;
+function TTypeSystem.GetEffectiveRIP: UInt64;
 begin
   if FOverrideRIP <> 0 then
     Result := FOverrideRIP
   else
   begin
-    Result := FProcessController.GetLastBreakpointAddress;
+    Result := FProcessController.GetLastBreakpointAddress();
     if Result = 0 then
-      Result := FProcessController.GetCurrentAddress;
+      Result := FProcessController.GetCurrentAddress();
   end;
 end;
 
 destructor TTypeSystem.Destroy;
 begin
-  FEvaluators.Free;
-  inherited Destroy;
+  FEvaluators.Free();
+  inherited Destroy();
 end;
 
 procedure TTypeSystem.RegisterEvaluator(Evaluator: ITypeEvaluator);
@@ -1523,11 +1517,11 @@ begin
 end;
 
 procedure TTypeSystem.ReleaseInjectedTransient(Category: TTypeCategory;
-  Ptr: QWord);
+  Ptr: UInt64);
 var
   Kind: TRuntimeHelperKind;
-  HelperAddr: QWord;
-  Dummy: QWord;
+  HelperAddr: UInt64;
+  Dummy: UInt64;
 begin
   case Category of
     tcUtf8String: Kind := rhkStringRelease;
@@ -1547,18 +1541,18 @@ begin
 end;
 
 function TTypeSystem.ResolveClassProperty(const ClassTypeInfo: TTypeInfo;
-  InstancePtr: QWord; const PropName: String): TVariableValue;
+  InstancePtr: UInt64; const PropName: String): TVariableValue;
 var
   CurrentTypeInfo: TTypeInfo;
   ParentTypeInfo: TTypeInfo;
   PropTypeInfo: TTypeInfo;
-  I: Integer;
+  I: Int;
   Prop: TDebuggerProperty;
   PropVarInfo: TVariableInfo;
   FuncInfo: TFunctionInfo;
   IsManaged: Boolean;
   RetIsDirectPtr: Boolean;
-  RetVal: QWord;
+  RetVal: UInt64;
 begin
   Result.IsValid := False;
   Result.Value := '';
@@ -1665,11 +1659,11 @@ function TTypeSystem.ResolveFieldAccess(const BaseName, FieldPath: String): TVar
 var
   VarInfo: TVariableInfo;
   TypeInfo: TTypeInfo;
-  RIP: QWord;
-  InstancePtr: QWord;
-  I: Integer;
+  RIP: UInt64;
+  InstancePtr: UInt64;
+  I: Int;
   FieldName, RemainingPath: String;
-  DotPos: Integer;
+  DotPos: Int;
   Fields: TDebuggerFieldArray;
   FieldVarInfo: TVariableInfo;
   Found: Boolean;
@@ -1679,9 +1673,9 @@ begin
   Result.IsValid := False;
 
   { Find the base variable }
-  RIP := FProcessController.GetLastBreakpointAddress;
+  RIP := FProcessController.GetLastBreakpointAddress();
   if RIP = 0 then
-    RIP := FProcessController.GetCurrentAddress;
+    RIP := FProcessController.GetCurrentAddress();
 
   Found := False;
   if RIP <> 0 then
@@ -1695,7 +1689,7 @@ begin
 
   if not Found then
   begin
-    { BaseName is not a variable — try it as a class type name for class var/const access }
+    { BaseName is not a variable — try it as a class type name for static var/const access }
     if FDebugInfoReader.FindTypeByName(BaseName, TypeInfo) and
        (TypeInfo.Category = tcClass) and Assigned(TypeInfo.ClassInfo) then
     begin
@@ -1703,7 +1697,7 @@ begin
       for I := 0 to High(TypeInfo.ClassInfo^.ClassVars) do
         if CompareText(TypeInfo.ClassInfo^.ClassVars[I].Name, FieldPath) = 0 then
         begin
-          FillChar(FieldVarInfo, SizeOf(FieldVarInfo), 0);
+          FieldVarInfo := EmptyVariableInfo();
           FieldVarInfo.Name    := TypeInfo.ClassInfo^.ClassVars[I].Name;
           FieldVarInfo.TypeID  := TypeInfo.ClassInfo^.ClassVars[I].TypeID;
           FieldVarInfo.Address := TypeInfo.ClassInfo^.ClassVars[I].Address;
@@ -1729,17 +1723,17 @@ begin
 
   if VarInfo.LocationExpr = 1 then
   begin
-    RIP := GetEffectiveRIP;
-    InstancePtr := GetEffectiveRBP;
+    RIP := GetEffectiveRIP();
+    InstancePtr := GetEffectiveRBP();
     if InstancePtr <> 0 then
       VarInfo.Address := InstancePtr + VarInfo.LocationData;
   end
   else if VarInfo.LocationExpr = 2 then
   begin
-    InstancePtr := GetEffectiveRBP;
+    InstancePtr := GetEffectiveRBP();
     if InstancePtr <> 0 then
     begin
-      PtrSize := FDebugInfoReader.GetPointerSize;
+      PtrSize := FDebugInfoReader.GetPointerSize();
       if ReadPointerValue(FProcessController, InstancePtr, PtrSize, InstancePtr) then
         VarInfo.Address := InstancePtr + VarInfo.LocationData;
     end;
@@ -1748,20 +1742,20 @@ begin
   begin
     { RBP-relative indirect: the frame slot holds the ADDRESS of the value
       (var/out parameters, by-reference aggregates, captured outer locals). }
-    InstancePtr := GetEffectiveRBP;
+    InstancePtr := GetEffectiveRBP();
     if InstancePtr <> 0 then
     begin
-      PtrSize := FDebugInfoReader.GetPointerSize;
+      PtrSize := FDebugInfoReader.GetPointerSize();
       if ReadPointerValue(FProcessController,
-           InstancePtr + QWord(Int64(VarInfo.LocationData)), PtrSize, InstancePtr) then
+           InstancePtr + UInt64(Int64(VarInfo.LocationData)), PtrSize, InstancePtr) then
         VarInfo.Address := InstancePtr;
     end;
   end
   else if VarInfo.LocationExpr = 4 then
   begin
-    InstancePtr := FProcessController.GetTLSBase;
+    InstancePtr := FProcessController.GetTLSBase();
     if InstancePtr <> 0 then
-      VarInfo.Address := InstancePtr + QWord(Int64(VarInfo.LocationData));
+      VarInfo.Address := InstancePtr + UInt64(Int64(VarInfo.LocationData));
   end;
 
   { Get type info for the base variable }
@@ -1776,9 +1770,9 @@ begin
   while True do
   begin
     DotPos := Pos('.', RemainingPath);
-    if DotPos > 0 then
+    if DotPos >= 0 then
     begin
-      FieldName := Copy(RemainingPath, 1, DotPos - 1);
+      FieldName := Copy(RemainingPath, 0, DotPos);
       RemainingPath := Copy(RemainingPath, DotPos + 1, Length(RemainingPath));
     end
     else
@@ -1789,7 +1783,7 @@ begin
 
     if (TypeInfo.Category = tcClass) and (TypeInfo.ClassInfo <> nil) then
     begin
-      PtrSize := FDebugInfoReader.GetPointerSize;
+      PtrSize := FDebugInfoReader.GetPointerSize();
       if not ReadPointerValue(FProcessController, VarInfo.Address, PtrSize, InstancePtr) then
       begin
         Result.Value := '<error: failed to read instance pointer>';
@@ -1881,22 +1875,22 @@ function TTypeSystem.ResolveFieldAddress(const BaseName, FieldPath: String;
 var
   VarInfo: TVariableInfo;
   TypeInfo: TTypeInfo;
-  RIP: QWord;
-  InstancePtr: QWord;
-  I: Integer;
+  RIP: UInt64;
+  InstancePtr: UInt64;
+  I: Int;
   FieldName, RemainingPath: String;
-  DotPos: Integer;
+  DotPos: Int;
   Fields: TDebuggerFieldArray;
   Found: Boolean;
   PtrSize: Byte;
 begin
   Result := False;
   ErrorMsg := '';
-  FillChar(FieldInfo, SizeOf(FieldInfo), 0);
+  FieldInfo := EmptyVariableInfo();
 
-  RIP := FProcessController.GetLastBreakpointAddress;
+  RIP := FProcessController.GetLastBreakpointAddress();
   if RIP = 0 then
-    RIP := FProcessController.GetCurrentAddress;
+    RIP := FProcessController.GetCurrentAddress();
 
   Found := False;
   if RIP <> 0 then
@@ -1916,36 +1910,36 @@ begin
 
   if VarInfo.LocationExpr = 1 then
   begin
-    InstancePtr := GetEffectiveRBP;
+    InstancePtr := GetEffectiveRBP();
     if InstancePtr <> 0 then
       VarInfo.Address := InstancePtr + VarInfo.LocationData;
   end
   else if VarInfo.LocationExpr = 2 then
   begin
-    InstancePtr := GetEffectiveRBP;
+    InstancePtr := GetEffectiveRBP();
     if InstancePtr <> 0 then
     begin
-      PtrSize := FDebugInfoReader.GetPointerSize;
+      PtrSize := FDebugInfoReader.GetPointerSize();
       if ReadPointerValue(FProcessController, InstancePtr, PtrSize, InstancePtr) then
         VarInfo.Address := InstancePtr + VarInfo.LocationData;
     end;
   end
   else if VarInfo.LocationExpr = 3 then
   begin
-    InstancePtr := GetEffectiveRBP;
+    InstancePtr := GetEffectiveRBP();
     if InstancePtr <> 0 then
     begin
-      PtrSize := FDebugInfoReader.GetPointerSize;
+      PtrSize := FDebugInfoReader.GetPointerSize();
       if ReadPointerValue(FProcessController,
-           InstancePtr + QWord(Int64(VarInfo.LocationData)), PtrSize, InstancePtr) then
+           InstancePtr + UInt64(Int64(VarInfo.LocationData)), PtrSize, InstancePtr) then
         VarInfo.Address := InstancePtr;
     end;
   end
   else if VarInfo.LocationExpr = 4 then
   begin
-    InstancePtr := FProcessController.GetTLSBase;
+    InstancePtr := FProcessController.GetTLSBase();
     if InstancePtr <> 0 then
-      VarInfo.Address := InstancePtr + QWord(Int64(VarInfo.LocationData));
+      VarInfo.Address := InstancePtr + UInt64(Int64(VarInfo.LocationData));
   end;
 
   if not FDebugInfoReader.FindType(VarInfo.TypeID, TypeInfo) then
@@ -1958,9 +1952,9 @@ begin
   while True do
   begin
     DotPos := Pos('.', RemainingPath);
-    if DotPos > 0 then
+    if DotPos >= 0 then
     begin
-      FieldName := Copy(RemainingPath, 1, DotPos - 1);
+      FieldName := Copy(RemainingPath, 0, DotPos);
       RemainingPath := Copy(RemainingPath, DotPos + 1, Length(RemainingPath));
     end
     else
@@ -1971,7 +1965,7 @@ begin
 
     if (TypeInfo.Category = tcClass) and (TypeInfo.ClassInfo <> nil) then
     begin
-      PtrSize := FDebugInfoReader.GetPointerSize;
+      PtrSize := FDebugInfoReader.GetPointerSize();
       if not ReadPointerValue(FProcessController, VarInfo.Address, PtrSize, InstancePtr) then
       begin
         ErrorMsg := 'Failed to read instance pointer for: ' + BaseName;
@@ -2051,8 +2045,8 @@ var
   VarInfo: TVariableInfo;
   ConstInfo: TConstantInfo;
   TypeInfo: TTypeInfo;
-  RIP: QWord;
-  DotPos: Integer;
+  RIP: UInt64;
+  DotPos: Int;
   BaseName, FieldPath: String;
   IVal: Int64;
 begin
@@ -2061,15 +2055,15 @@ begin
 
   { Check for dot notation (e.g. MyShape.FName) }
   DotPos := Pos('.', VarName);
-  if DotPos > 0 then
+  if DotPos >= 0 then
   begin
-    BaseName := Copy(VarName, 1, DotPos - 1);
+    BaseName := Copy(VarName, 0, DotPos);
     FieldPath := Copy(VarName, DotPos + 1, Length(VarName));
     Result := ResolveFieldAccess(BaseName, FieldPath);
     Exit;
   end;
 
-  RIP := GetEffectiveRIP;
+  RIP := GetEffectiveRIP();
   if RIP <> 0 then
   begin
     if FDebugInfoReader.FindVariableWithScope(VarName, RIP, VarInfo) then
@@ -2141,11 +2135,11 @@ end;
 function TTypeSystem.EvaluateVariableInfo(const VarInfo: TVariableInfo): TVariableValue;
 var
   TypeInfo: TTypeInfo;
-  I: Integer;
+  I: Int;
   Evaluator: ITypeEvaluator;
   ComputedVarInfo: TVariableInfo;
-  RBP: QWord;
-  ParentRBP: QWord;
+  RBP: UInt64;
+  ParentRBP: UInt64;
   PtrSize: Byte;
 begin
   Result.Name := VarInfo.Name;
@@ -2175,7 +2169,7 @@ begin
   ComputedVarInfo := VarInfo;
   if (VarInfo.LocationExpr = 1) then { RBP-relative (current frame) }
   begin
-    RBP := GetEffectiveRBP;
+    RBP := GetEffectiveRBP();
     if RBP <> 0 then
     begin
       ComputedVarInfo.Address := RBP + VarInfo.LocationData;
@@ -2187,11 +2181,11 @@ begin
   end
   else if (VarInfo.LocationExpr = 2) then { Parent frame RBP-relative (nested procedure) }
   begin
-    RBP := GetEffectiveRBP;
+    RBP := GetEffectiveRBP();
     if RBP <> 0 then
     begin
       { Follow the saved RBP chain: the saved RBP at [RBP+0] is the caller's RBP }
-      PtrSize := FDebugInfoReader.GetPointerSize;
+      PtrSize := FDebugInfoReader.GetPointerSize();
       if ReadPointerValue(FProcessController, RBP, PtrSize, ParentRBP) then
       begin
         ComputedVarInfo.Address := ParentRBP + VarInfo.LocationData;
@@ -2207,12 +2201,12 @@ begin
     { The frame slot holds the ADDRESS of the value: read the pointer at
       RBP+offset and use it as the variable's base.  Emitted for var/out
       parameters, by-reference aggregates and captured outer locals. }
-    RBP := GetEffectiveRBP;
+    RBP := GetEffectiveRBP();
     if RBP <> 0 then
     begin
-      PtrSize := FDebugInfoReader.GetPointerSize;
+      PtrSize := FDebugInfoReader.GetPointerSize();
       if ReadPointerValue(FProcessController,
-           RBP + QWord(Int64(VarInfo.LocationData)), PtrSize, ParentRBP) then
+           RBP + UInt64(Int64(VarInfo.LocationData)), PtrSize, ParentRBP) then
       begin
         ComputedVarInfo.Address := ParentRBP;
         if gVerbose then
@@ -2224,10 +2218,10 @@ begin
   end
   else if (VarInfo.LocationExpr = 4) then { TLS-relative (thread-local variable) }
   begin
-    ParentRBP := FProcessController.GetTLSBase;
+    ParentRBP := FProcessController.GetTLSBase();
     if ParentRBP <> 0 then
     begin
-      ComputedVarInfo.Address := ParentRBP + QWord(Int64(VarInfo.LocationData));
+      ComputedVarInfo.Address := ParentRBP + UInt64(Int64(VarInfo.LocationData));
       if gVerbose then
         WriteLn(StdErr, '[DEBUG] Computed TLS address for ', VarInfo.Name,
                 ': TLSBase=$', IntToHex(ParentRBP, 16), ' + ', VarInfo.LocationData,
@@ -2239,11 +2233,11 @@ begin
     { The data-pointer slot is at RBP+LocationData (resolved like =1).  The
       element count comes from the companion '_high' slot at RBP+CompanionData,
       whose absolute address is stashed for TOpenArrayEvaluator. }
-    RBP := GetEffectiveRBP;
+    RBP := GetEffectiveRBP();
     if RBP <> 0 then
     begin
       ComputedVarInfo.Address := RBP + VarInfo.LocationData;
-      ComputedVarInfo.CompanionAddr := RBP + QWord(Int64(VarInfo.CompanionData));
+      ComputedVarInfo.CompanionAddr := RBP + UInt64(Int64(VarInfo.CompanionData));
       if gVerbose then
         WriteLn(StdErr, '[DEBUG] Computed open-array for ', VarInfo.Name,
                 ': data=$', IntToHex(ComputedVarInfo.Address, 16),
@@ -2256,7 +2250,7 @@ begin
   // Find appropriate evaluator
   for I := 0 to FEvaluators.Count - 1 do
   begin
-    Evaluator := FEvaluators[I] as ITypeEvaluator;
+    Evaluator := FEvaluators[I];
     if Evaluator.CanHandle(TypeInfo) then
     begin
       Result := Evaluator.Evaluate(ComputedVarInfo, TypeInfo, FProcessController, Self);

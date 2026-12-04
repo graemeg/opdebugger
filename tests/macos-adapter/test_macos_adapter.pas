@@ -148,7 +148,7 @@ begin
 
   Section('Breakpoint hit');
   Check(Ctrl.SetBreakpoint(Bp), 'SetBreakpoint at set_values');
-  Check(Ctrl.Continue, 'Continue to the breakpoint');
+  Check(Ctrl.Resume, 'Continue to the breakpoint');
   Check(Ctrl.GetLastBreakpointAddress = Bp, 'Last breakpoint address is set_values');
   Check(Ctrl.GetCurrentAddress = Bp, 'PC is left on the breakpoint (BRK does not advance)');
   Check(Ctrl.GetFiredWatchpoint = -1, 'No watchpoint reported for a breakpoint hit');
@@ -156,7 +156,7 @@ begin
 
   Section('Adjacent breakpoint');
   Check(Ctrl.SetBreakpoint(Bp + 4), 'SetBreakpoint at set_values+4');
-  Check(Ctrl.Continue, 'Continue from a breakpoint onto the next one');
+  Check(Ctrl.Resume, 'Continue from a breakpoint onto the next one');
   Check(Ctrl.GetLastBreakpointAddress = Bp + 4,
     'Stepping over the first breakpoint reports the adjacent one as a hit');
   Check(Ctrl.GetCurrentAddress = Bp + 4, 'PC is on the adjacent breakpoint');
@@ -186,10 +186,10 @@ begin
   Section('Hardware watchpoint');
   Slot := Ctrl.SetWatchpoint(CounterAddr, 8, wtWrite);
   Check(Slot = 0, 'SetWatchpoint on counter uses slot 0');
-  Check(Ctrl.Continue, 'Continue to the first store');
+  Check(Ctrl.Resume, 'Continue to the first store');
   Check(Ctrl.GetFiredWatchpoint = Slot, 'Watchpoint slot reported as fired');
   Check(ReadQWordAt(Adapter, CounterAddr) = 10, 'counter = 10 after the first store');
-  Check(Ctrl.Continue, 'Continue to the second store');
+  Check(Ctrl.Resume, 'Continue to the second store');
   Check(Ctrl.GetFiredWatchpoint = Slot, 'Watchpoint fires again');
   Check(ReadQWordAt(Adapter, CounterAddr) = 20, 'counter = 20 after the second store');
   Check(Ctrl.ClearWatchpoint(Slot), 'ClearWatchpoint');
@@ -205,7 +205,7 @@ begin
   ArgsInOrder := True;
   for Hit := 1 to 5 do
   begin
-    if not Ctrl.Continue or not Adapter.IsAttached then
+    if not Ctrl.Resume or not Adapter.IsAttached then
     begin
       AllOnWork := False;
       Break;
@@ -230,13 +230,13 @@ begin
   Check(Ctrl.SetBreakpoint(ParkedBp), 'SetBreakpoint at parked_pc');
   Slot := Ctrl.SetWatchpoint(SymReleased + Slide, 8, wtWrite);
   Check(Slot >= 0, 'SetWatchpoint on released');
-  Check(Ctrl.Continue, 'Continue to the store to released');
+  Check(Ctrl.Resume, 'Continue to the store to released');
   Check(Ctrl.GetFiredWatchpoint = Slot, 'The watchpoint is reported as fired');
   Check(Ctrl.GetCurrentAddress <> ParkedBp,
     'The stop is on the main thread, not the sleeper parked on the breakpoint');
   Check(ReadQWordAt(Adapter, SymReleased + Slide) = 1, 'released = 1 after the store');
   Check(Ctrl.ClearWatchpoint(Slot), 'ClearWatchpoint');
-  Check(Ctrl.Continue, 'Continue until the sleeper wakes');
+  Check(Ctrl.Resume, 'Continue until the sleeper wakes');
   Check(Ctrl.GetFiredWatchpoint = -1, 'No watchpoint reported for the breakpoint hit');
   Check((Ctrl.GetLastBreakpointAddress = ParkedBp) and
         (Ctrl.GetCurrentAddress = ParkedBp),
@@ -248,9 +248,9 @@ begin
   Section('Exit while stepping over a breakpoint');
   ExitBp := SymExitSvc + Slide;
   Check(Ctrl.SetBreakpoint(ExitBp), 'SetBreakpoint at exit_svc');
-  Check(Ctrl.Continue, 'Continue to exit_svc');
+  Check(Ctrl.Resume, 'Continue to exit_svc');
   Check(Ctrl.GetCurrentAddress = ExitBp, 'PC is on exit_svc');
-  Check(Ctrl.Continue, 'Continue: the process exits during the step');
+  Check(Ctrl.Resume, 'Continue: the process exits during the step');
   Check(not Adapter.IsAttached, 'Adapter detached after exit');
   Check(Ctrl.GetCurrentAddress = 0, 'GetCurrentAddress is 0 after exit');
   DeadAfter := DeadNameCount;

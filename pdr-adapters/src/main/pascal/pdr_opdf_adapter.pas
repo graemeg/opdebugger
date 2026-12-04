@@ -89,7 +89,7 @@ type
   end;
 
   { OPDF Reader Adapter - implements IDebugInfoReader }
-  TOPDFReaderAdapter = class(TInterfacedObject, IDebugInfoReader)
+  TOPDFReaderAdapter = class(TObject, IDebugInfoReader)
   private
     FBinaryPath: String;
     FOPDFPath: String;

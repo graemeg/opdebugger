@@ -48,7 +48,7 @@ type
   end;
 
   { Linux ptrace implementation of IProcessController }
-  TLinuxPtraceAdapter = class(TInterfacedObject, IProcessController)
+  TLinuxPtraceAdapter = class(TObject, IProcessController)
   private
     FPID: Integer;              // the process (thread group, = its main thread)
     FTid: TPid;                 // the current thread: registers, steps and resumes act on it
@@ -108,10 +108,12 @@ type
     function Launch(const BinaryPath: String): Boolean;
     function Attach(PID: Integer): Boolean;
     function Detach: Boolean;
-    function Continue: Boolean;
+    function Resume: Boolean;
     function Step: Boolean;
     function ReadMemory(Address: QWord; Size: Cardinal; out Buffer): Boolean;
     function WriteMemory(Address: QWord; Size: Cardinal; const Buffer): Boolean;
+    function GetCpuArch(): TCpuArch;
+    function KillProcess(): Boolean;
     function GetRegisters(out Regs: TRegisters): Boolean;
     function SetRegisters(const Regs: TRegisters): Boolean;
     function SetBreakpoint(Address: QWord): Boolean;
@@ -454,10 +456,10 @@ begin
               FTid := -1;
               Exit;
             end;
-            System.Continue;  { the thread ended meanwhile }
+            System.Resume;  { the thread ended meanwhile }
           end;
           if FpWaitPid(Tid, @Status, WAIT_ALL) = -1 then
-            System.Continue;
+            System.Resume;
           ptrace(PTRACE_SETOPTIONS, Tid, nil, Pointer(PtrUInt(PTRACE_O_TRACECLONE)));
           AddThread(Tid, False);
           Added := True;
@@ -544,7 +546,7 @@ end;
 { Threads
 
   Inside this class a bare Continue calls the Continue method, not the
-  loop statement: loops here write System.Continue. }
+  loop statement: loops here write System.Resume. }
 
 function TLinuxPtraceAdapter.ThreadIndex(ATid: TPid): Integer;
 var
@@ -643,10 +645,10 @@ begin
       if Result = FPID then
         Exit;
       RemoveThread(Result);
-      System.Continue;
+      System.Resume;
     end;
     if not WIFSTOPPED(Status) then
-      System.Continue;
+      System.Resume;
     Idx := ThreadIndex(Result);
     if Idx < 0 then
       Idx := AddThread(Result, True);
@@ -698,10 +700,10 @@ begin
       Bp := -1;
       if ((DR6 and $F) = 0) and GetRegisters(Regs) then
       begin
-        Bp := FindBreakpoint(Regs.RIP - 1);
+        Bp := FindBreakpoint(Regs.PC - 1);
         if (Bp >= 0) and FBreakpoints[Bp].Active then
         begin
-          Regs.RIP := Regs.RIP - 1;
+          Regs.PC := Regs.PC - 1;
           SetRegisters(Regs);
           if gVerbose then
             WriteLn(StdErr, '[DEBUG] Thread ', FTid, ' hit a breakpoint while stopping: rewound to hit it again');
@@ -754,7 +756,7 @@ begin
       Exit;
     end;
     if (Status shr 16) <> 0 then
-      System.Continue;
+      System.Resume;
     Sig := WSTOPSIG(Status);
     if Sig = SIGSTOP then
       FThreads[Idx].StopSent := False
@@ -793,10 +795,10 @@ begin
     if WIFEXITED(Status) or WIFSIGNALED(Status) then
     begin
       RemoveThread(W);
-      System.Continue;
+      System.Resume;
     end;
     if not WIFSTOPPED(Status) then
-      System.Continue;
+      System.Resume;
     I := ThreadIndex(W);
     if I < 0 then
       I := AddThread(W, True);
@@ -845,12 +847,12 @@ begin
       if GetRegisters(Regs) then
       begin
         {$IFDEF CPUX86_64}
-        FLastBreakpointAddr := Regs.RIP;
-        FLastBreakpointRBP := Regs.RBP;
+        FLastBreakpointAddr := Regs.PC;
+        FLastBreakpointRBP := Regs.R[X86_RBP];
         {$ENDIF}
         {$IFDEF CPUI386}
-        FLastBreakpointAddr := Regs.EIP;
-        FLastBreakpointRBP := Regs.EBP;
+        FLastBreakpointAddr := Regs.PC;
+        FLastBreakpointRBP := Regs.R[I386_EBP];
         {$ENDIF}
       end;
       if gVerbose then
@@ -877,7 +879,7 @@ begin
   end;
 end;
 
-function TLinuxPtraceAdapter.Continue: Boolean;
+function TLinuxPtraceAdapter.Resume: Boolean;
 var
   Status: cInt;
   W: TPid;
@@ -968,19 +970,19 @@ begin
       begin
         { The step landed on another active breakpoint: that is a hit }
         {$IFDEF CPUX86_64}
-        BpIdx := FindBreakpoint(Regs.RIP);
+        BpIdx := FindBreakpoint(Regs.PC);
         {$ENDIF}
         {$IFDEF CPUI386}
-        BpIdx := FindBreakpoint(Regs.EIP);
+        BpIdx := FindBreakpoint(Regs.PC);
         {$ENDIF}
         if (BpIdx >= 0) and FBreakpoints[BpIdx].Active then
         begin
           FLastBreakpointAddr := FBreakpoints[BpIdx].Address;
           {$IFDEF CPUX86_64}
-          FLastBreakpointRBP := Regs.RBP;
+          FLastBreakpointRBP := Regs.R[X86_RBP];
           {$ENDIF}
           {$IFDEF CPUI386}
-          FLastBreakpointRBP := Regs.EBP;
+          FLastBreakpointRBP := Regs.R[I386_EBP];
           {$ENDIF}
           if gVerbose then
             WriteLn(StdErr, '[INFO] Hit breakpoint at 0x', IntToHex(FLastBreakpointAddr, 16));
@@ -1005,7 +1007,7 @@ begin
       if W <> FPID then
       begin
         RemoveThread(W);
-        System.Continue;
+        System.Resume;
       end;
       if WIFEXITED(Status) then
         WriteLn(StdErr, '[INFO] Process exited with code ', WEXITSTATUS(Status))
@@ -1016,7 +1018,7 @@ begin
       Exit(True);
     end;
     if not WIFSTOPPED(Status) then
-      System.Continue;
+      System.Resume;
 
     Idx := ThreadIndex(W);
     if Idx < 0 then
@@ -1030,7 +1032,7 @@ begin
         NoteClone(W);
       if ptrace(PTRACE_CONT, W, nil, nil) <> -1 then
         FThreads[Idx].Running := True;
-      System.Continue;
+      System.Resume;
     end;
 
     Sig := WSTOPSIG(Status);
@@ -1042,7 +1044,7 @@ begin
         SetupThread(Idx);
       if ptrace(PTRACE_CONT, W, nil, nil) <> -1 then
         FThreads[Idx].Running := True;
-      System.Continue;
+      System.Resume;
     end;
 
     if (Sig = SIGTRAP) or (Sig = SIGSTOP) or IsStopSignal(Sig) then
@@ -1154,12 +1156,12 @@ begin
         if GetRegisters(Regs) then
         begin
           {$IFDEF CPUX86_64}
-          FLastBreakpointAddr := Regs.RIP;
-          FLastBreakpointRBP := Regs.RBP;
+          FLastBreakpointAddr := Regs.PC;
+          FLastBreakpointRBP := Regs.R[X86_RBP];
           {$ENDIF}
           {$IFDEF CPUI386}
-          FLastBreakpointAddr := Regs.EIP;
-          FLastBreakpointRBP := Regs.EBP;
+          FLastBreakpointAddr := Regs.PC;
+          FLastBreakpointRBP := Regs.R[I386_EBP];
           {$ENDIF}
         end;
         Done := True;
@@ -1295,6 +1297,35 @@ begin
   Result := True;
 end;
 
+
+{ The debuggee runs natively, so its instruction set is the one this adapter
+  is built for }
+function TLinuxPtraceAdapter.GetCpuArch(): TCpuArch;
+begin
+  {$IFDEF CPUX86_64}
+  Result := caX86_64;
+  {$ENDIF}
+  {$IFDEF CPUI386}
+  Result := caI386;
+  {$ENDIF}
+  {$IFDEF CPUAARCH64}
+  Result := caAArch64;
+  {$ENDIF}
+  {$IFDEF CPUARM}
+  Result := caARM;
+  {$ENDIF}
+end;
+
+{ End the debuggee and reap it }
+function TLinuxPtraceAdapter.KillProcess(): Boolean;
+begin
+  Result := FPID > 0;
+  if not Result then
+    Exit;
+  FpKill(FPID, SIGKILL);
+  FpWaitPid(FPID, nil, 0);
+end;
+
 function TLinuxPtraceAdapter.GetRegisters(out Regs: TRegisters): Boolean;
 {$IFDEF CPUX86_64}
 type
@@ -1372,37 +1403,37 @@ begin
   end;
 
   {$IFDEF CPUX86_64}
-  Regs.RAX := KernelRegs.rax;
-  Regs.RBX := KernelRegs.rbx;
-  Regs.RCX := KernelRegs.rcx;
-  Regs.RDX := KernelRegs.rdx;
-  Regs.RSI := KernelRegs.rsi;
-  Regs.RDI := KernelRegs.rdi;
-  Regs.RBP := KernelRegs.rbp;
-  Regs.RSP := KernelRegs.rsp;
-  Regs.R8 := KernelRegs.r8;
-  Regs.R9 := KernelRegs.r9;
-  Regs.R10 := KernelRegs.r10;
-  Regs.R11 := KernelRegs.r11;
-  Regs.R12 := KernelRegs.r12;
-  Regs.R13 := KernelRegs.r13;
-  Regs.R14 := KernelRegs.r14;
-  Regs.R15 := KernelRegs.r15;
-  Regs.RIP := KernelRegs.rip;
-  Regs.RFLAGS := KernelRegs.eflags;
+  Regs.R[X86_RAX] := KernelRegs.rax;
+  Regs.R[X86_RBX] := KernelRegs.rbx;
+  Regs.R[X86_RCX] := KernelRegs.rcx;
+  Regs.R[X86_RDX] := KernelRegs.rdx;
+  Regs.R[X86_RSI] := KernelRegs.rsi;
+  Regs.R[X86_RDI] := KernelRegs.rdi;
+  Regs.R[X86_RBP] := KernelRegs.rbp;
+  Regs.SP := KernelRegs.rsp;
+  Regs.R[X86_R8] := KernelRegs.r8;
+  Regs.R[X86_R9] := KernelRegs.r9;
+  Regs.R[X86_R10] := KernelRegs.r10;
+  Regs.R[X86_R11] := KernelRegs.r11;
+  Regs.R[X86_R12] := KernelRegs.r12;
+  Regs.R[X86_R13] := KernelRegs.r13;
+  Regs.R[X86_R14] := KernelRegs.r14;
+  Regs.R[X86_R15] := KernelRegs.r15;
+  Regs.PC := KernelRegs.rip;
+  Regs.Flags := KernelRegs.eflags;
   {$ENDIF}
 
   {$IFDEF CPUI386}
-  Regs.EAX := KernelRegs.eax;
-  Regs.EBX := KernelRegs.ebx;
-  Regs.ECX := KernelRegs.ecx;
-  Regs.EDX := KernelRegs.edx;
-  Regs.ESI := KernelRegs.esi;
-  Regs.EDI := KernelRegs.edi;
-  Regs.EBP := KernelRegs.ebp;
-  Regs.ESP := KernelRegs.esp;
-  Regs.EIP := KernelRegs.eip;
-  Regs.EFLAGS := KernelRegs.eflags;
+  Regs.R[I386_EAX] := KernelRegs.eax;
+  Regs.R[I386_EBX] := KernelRegs.ebx;
+  Regs.R[I386_ECX] := KernelRegs.ecx;
+  Regs.R[I386_EDX] := KernelRegs.edx;
+  Regs.R[I386_ESI] := KernelRegs.esi;
+  Regs.R[I386_EDI] := KernelRegs.edi;
+  Regs.R[I386_EBP] := KernelRegs.ebp;
+  Regs.SP := KernelRegs.esp;
+  Regs.PC := KernelRegs.eip;
+  Regs.Flags := KernelRegs.eflags;
   {$ENDIF}
 
   Result := True;
@@ -1487,37 +1518,37 @@ begin
 
   // Update with new values
   {$IFDEF CPUX86_64}
-  KernelRegs.rax := Regs.RAX;
-  KernelRegs.rbx := Regs.RBX;
-  KernelRegs.rcx := Regs.RCX;
-  KernelRegs.rdx := Regs.RDX;
-  KernelRegs.rsi := Regs.RSI;
-  KernelRegs.rdi := Regs.RDI;
-  KernelRegs.rbp := Regs.RBP;
-  KernelRegs.rsp := Regs.RSP;
-  KernelRegs.r8 := Regs.R8;
-  KernelRegs.r9 := Regs.R9;
-  KernelRegs.r10 := Regs.R10;
-  KernelRegs.r11 := Regs.R11;
-  KernelRegs.r12 := Regs.R12;
-  KernelRegs.r13 := Regs.R13;
-  KernelRegs.r14 := Regs.R14;
-  KernelRegs.r15 := Regs.R15;
-  KernelRegs.rip := Regs.RIP;
-  KernelRegs.eflags := Regs.RFLAGS;
+  KernelRegs.rax := Regs.R[X86_RAX];
+  KernelRegs.rbx := Regs.R[X86_RBX];
+  KernelRegs.rcx := Regs.R[X86_RCX];
+  KernelRegs.rdx := Regs.R[X86_RDX];
+  KernelRegs.rsi := Regs.R[X86_RSI];
+  KernelRegs.rdi := Regs.R[X86_RDI];
+  KernelRegs.rbp := Regs.R[X86_RBP];
+  KernelRegs.rsp := Regs.SP;
+  KernelRegs.r8 := Regs.R[X86_R8];
+  KernelRegs.r9 := Regs.R[X86_R9];
+  KernelRegs.r10 := Regs.R[X86_R10];
+  KernelRegs.r11 := Regs.R[X86_R11];
+  KernelRegs.r12 := Regs.R[X86_R12];
+  KernelRegs.r13 := Regs.R[X86_R13];
+  KernelRegs.r14 := Regs.R[X86_R14];
+  KernelRegs.r15 := Regs.R[X86_R15];
+  KernelRegs.rip := Regs.PC;
+  KernelRegs.eflags := Regs.Flags;
   {$ENDIF}
 
   {$IFDEF CPUI386}
-  KernelRegs.eax := Regs.EAX;
-  KernelRegs.ebx := Regs.EBX;
-  KernelRegs.ecx := Regs.ECX;
-  KernelRegs.edx := Regs.EDX;
-  KernelRegs.esi := Regs.ESI;
-  KernelRegs.edi := Regs.EDI;
-  KernelRegs.ebp := Regs.EBP;
-  KernelRegs.esp := Regs.ESP;
-  KernelRegs.eip := Regs.EIP;
-  KernelRegs.eflags := Regs.EFLAGS;
+  KernelRegs.eax := Regs.R[I386_EAX];
+  KernelRegs.ebx := Regs.R[I386_EBX];
+  KernelRegs.ecx := Regs.R[I386_ECX];
+  KernelRegs.edx := Regs.R[I386_EDX];
+  KernelRegs.esi := Regs.R[I386_ESI];
+  KernelRegs.edi := Regs.R[I386_EDI];
+  KernelRegs.ebp := Regs.R[I386_EBP];
+  KernelRegs.esp := Regs.SP;
+  KernelRegs.eip := Regs.PC;
+  KernelRegs.eflags := Regs.Flags;
   {$ENDIF}
 
   // Set the registers
@@ -1550,19 +1581,19 @@ begin
 
   {$IFDEF CPUX86_64}
   // RIP points to the byte AFTER the INT3, so subtract 1
-  BreakpointAddr := Regs.RIP - 1;
+  BreakpointAddr := Regs.PC - 1;
   {$ENDIF}
   {$IFDEF CPUI386}
-  BreakpointAddr := Regs.EIP - 1;
+  BreakpointAddr := Regs.PC - 1;
   {$ENDIF}
 
   // Store the breakpoint address and frame pointer for scope-aware variable evaluation
   FLastBreakpointAddr := BreakpointAddr;
   {$IFDEF CPUX86_64}
-  FLastBreakpointRBP := Regs.RBP;
+  FLastBreakpointRBP := Regs.R[X86_RBP];
   {$ENDIF}
   {$IFDEF CPUI386}
-  FLastBreakpointRBP := Regs.EBP;
+  FLastBreakpointRBP := Regs.R[I386_EBP];
   {$ENDIF}
 
   // Find the breakpoint at this address
@@ -1578,10 +1609,10 @@ begin
 
   // Step 1: Back up RIP to point to the original instruction
   {$IFDEF CPUX86_64}
-  Regs.RIP := BreakpointAddr;
+  Regs.PC := BreakpointAddr;
   {$ENDIF}
   {$IFDEF CPUI386}
-  Regs.EIP := BreakpointAddr;
+  Regs.PC := BreakpointAddr;
   {$ENDIF}
 
   if not SetRegisters(Regs) then
@@ -1613,10 +1644,10 @@ begin
   if not GetRegisters(Regs) then
     Exit;
   {$IFDEF CPUX86_64}
-  PC := Regs.RIP;
+  PC := Regs.PC;
   {$ENDIF}
   {$IFDEF CPUI386}
-  PC := Regs.EIP;
+  PC := Regs.PC;
   {$ENDIF}
   Idx := FindBreakpoint(PC);
   if (Idx < 0) or not FBreakpoints[Idx].Active then
@@ -1820,10 +1851,10 @@ begin
     Exit;
 
   {$IFDEF CPUX86_64}
-  Result := Regs.RIP;
+  Result := Regs.PC;
   {$ENDIF}
   {$IFDEF CPUI386}
-  Result := Regs.EIP;
+  Result := Regs.PC;
   {$ENDIF}
 end;
 
@@ -1843,10 +1874,10 @@ begin
     Exit;
 
   {$IFDEF CPUX86_64}
-  Result := Regs.RBP;
+  Result := Regs.R[X86_RBP];
   {$ENDIF}
   {$IFDEF CPUI386}
-  Result := Regs.EBP;
+  Result := Regs.R[I386_EBP];
   {$ENDIF}
 end;
 
@@ -2077,7 +2108,7 @@ begin
     Exit;
   end;
 
-  SentinelAddr := SavedRegs.RIP;
+  SentinelAddr := SavedRegs.PC;
 
   { 2. Save original byte at sentinel address }
   OrigData := ptrace(PTRACE_PEEKDATA, FTid, Pointer(PtrUInt(SentinelAddr)), nil);
@@ -2097,7 +2128,7 @@ begin
   end;
 
   { 4. Compute new RSP — skip red zone (128 bytes), align to 16 bytes }
-  NewRSP := (SavedRegs.RSP - 128 - 8) and QWord($FFFFFFFFFFFFFFF0);
+  NewRSP := (SavedRegs.SP - 128 - 8) and QWord($FFFFFFFFFFFFFFF0);
 
   { 5. If managed return, allocate result buffer below return address }
   ResultBufAddr := 0;
@@ -2127,11 +2158,11 @@ begin
 
   { 7. Set up registers for call }
   NewRegs := SavedRegs;
-  NewRegs.RIP := MethodAddr;
-  NewRegs.RSP := NewRSP;
-  NewRegs.RDI := SelfPtr;
+  NewRegs.PC := MethodAddr;
+  NewRegs.SP := NewRSP;
+  NewRegs.R[X86_RDI] := SelfPtr;
   if ManagedReturn then
-    NewRegs.RSI := ResultBufAddr;
+    NewRegs.R[X86_RSI] := ResultBufAddr;
 
   if not SetRegisters(NewRegs) then
   begin
@@ -2174,12 +2205,12 @@ begin
     { Check if we hit our sentinel INT3 }
     if not GetRegisters(RetRegs) then
       Break;
-    StoppedAddr := RetRegs.RIP - 1;  { RIP points after INT3 }
+    StoppedAddr := RetRegs.PC - 1;  { RIP points after INT3 }
 
     if StoppedAddr = SentinelAddr then
     begin
       { We hit the sentinel — method returned successfully }
-      RetValue := RetRegs.RAX;
+      RetValue := RetRegs.R[X86_RAX];
       if ManagedReturn then
         RetValue := ResultBufAddr;
       Result := True;
@@ -2195,7 +2226,7 @@ begin
         WriteLn(StdErr, '[DEBUG] InjectCall: hit user breakpoint at $',
                 IntToHex(StoppedAddr, 16), ' — stepping past');
       { Back up RIP to breakpoint address }
-      RetRegs.RIP := StoppedAddr;
+      RetRegs.PC := StoppedAddr;
       SetRegisters(RetRegs);
       { Restore original instruction }
       ptrace(PTRACE_POKEDATA, FTid, Pointer(PtrUInt(StoppedAddr)),

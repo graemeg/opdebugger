@@ -9,12 +9,12 @@
 }
 unit pdr_engine;
 
-{$mode objfpc}{$H+}
-
 interface
 
 uses
-  Classes, SysUtils, Math, pdr_ports, pdr_typesys, pdr_expr, pdr_expr_eval,
+  Classes, SysUtils, Math, Generics.Collections, Streams, opdf_streams,
+  pdr_ports, pdr_typesys,
+  pdr_expr, pdr_expr_eval,
   opdf_types, elf_reader;
 
 type
@@ -24,24 +24,24 @@ type
   { Breakpoint tracking record }
   TBreakpointEntry = record
     Handle: TBreakpointHandle;
-    Address: QWord;
+    Address: UInt64;
     Location: String;  // Original location string (for display)
     Active: Boolean;
     Enabled: Boolean;
     Temporary: Boolean;
     ConditionType: TBreakpointConditionType;
-    HitCount: Integer;         // Target hit count (fire on Nth hit)
-    CurrentHitCount: Integer;  // Running counter
+    HitCount: Int;         // Target hit count (fire on Nth hit)
+    CurrentHitCount: Int;  // Running counter
     ConditionExpr: String;     // Expression for bctExpression conditions
     Commands: array of String; // Commands to execute when breakpoint fires
   end;
 
   { Watchpoint tracking record }
   TWatchpointEntry = record
-    Slot: Integer;         // Hardware slot 0-3
+    Slot: Int;         // Hardware slot 0-3
     VarName: String;
-    Address: QWord;
-    Size: Cardinal;
+    Address: UInt64;
+    Size: UInt32;
     OldValue: String;      // Last known formatted value
     Active: Boolean;
   end;
@@ -50,7 +50,7 @@ type
   { How a run to a call's return ended. }
   TRunToReturnResult = (rrArrived, rrStoppedElsewhere, rrTerminated, rrFailed);
 
-  TDebuggerEngine = class(TInterfacedObject, ICommandHandler)
+  TDebuggerEngine = class(TObject, ICommandHandler)
   private
     FState: TDebuggerState;
     FProcessController: IProcessController;
@@ -58,26 +58,26 @@ type
     FArchAdapter: IArchAdapter;
     FTypeSystem: TTypeSystem;
     FBinaryPath: String;
-    FAttachedPID: Integer;
+    FAttachedPID: Int;
     FBreakpoints: array of TBreakpointEntry;
     FNextHandle: TBreakpointHandle;
     FDisplayList: array of String;   // Expressions for auto-display
     FWatchpoints: array of TWatchpointEntry;
-    FRaiseBreakpointAddr: QWord;     // Address of fpc_raiseexception or _Raise (0 = not set)
+    FRaiseBreakpointAddr: UInt64;     // Address of fpc_raiseexception or _Raise (0 = not set)
     FRaiseIsBlaise: Boolean;          // FRaiseBreakpointAddr is Blaise's _Raise (rhkRaise)
-    FRunErrorBreakpointAddr: QWord;  // Address of Blaise's _RuntimeError (0 = not set)
+    FRunErrorBreakpointAddr: UInt64;  // Address of Blaise's _RuntimeError (0 = not set)
     FCatchExceptions: Boolean;        // Break on raise (default: True)
     FLastException: TExceptionInfo;  // Cleared on each Run/Continue/Step; set in HandleExceptionBreakpoint
-    FSourceCache: TStringList;       // File cache: Name=filepath, Objects[]=TStringList of lines
-    FSelectedFrameIndex: Integer;
-    FFrameRBPs: array of QWord;
-    FFrameRIPs: array of QWord;
+    FSourceCache: TDictionary<String, TStringList>;  // file path -> its lines
+    FSelectedFrameIndex: Int;
+    FFrameRBPs: array of UInt64;
+    FFrameRIPs: array of UInt64;
     FFrameCacheValid: Boolean;
 
     { Helper methods for breakpoint management }
-    function ParseLocation(const Location: String; out Address: QWord): Boolean;
-    function FindBreakpointByHandle(Handle: TBreakpointHandle): Integer;
-    function FindBreakpointByAddress(Address: QWord): Integer;
+    function ParseLocation(const Location: String; out Address: UInt64): Boolean;
+    function FindBreakpointByHandle(Handle: TBreakpointHandle): Int;
+    function FindBreakpointByAddress(Address: UInt64): Int;
     procedure HandleExceptionBreakpoint;
     { Blaise's _Raise(Obj): the class from its typeinfo, the message when
       the class descends from Exception. }
@@ -86,18 +86,18 @@ type
     procedure HandleRuntimeErrorBreakpoint;
     { True when AAddr is the entry of a hook pdr stops at before its
       prologue, where the caller's frame is not yet linked. }
-    function IsHookEntry(AAddr: QWord): Boolean;
+    function IsHookEntry(AAddr: UInt64): Boolean;
     { The hook a stop at AAddr is in, before its frame is built: 0 at the
       entry, 1 after its first instruction (x86_64's pushq %rbp, which an
       adapter that steps over a breakpoint before it reports the stop has
       already run -- the Windows adapter still does), -1 when AAddr is not
       at a hook entry. }
-    function HookEntryStep(AAddr: QWord): Integer;
+    function HookEntryStep(AAddr: UInt64): Int;
     { Read a pointer-sized word; False when the memory cannot be read. }
-    function ReadWord(AAddr: QWord; out AValue: QWord): Boolean;
+    function ReadWord(AAddr: UInt64; out AValue: UInt64): Boolean;
     { A Blaise string from its data pointer: the length is the Int64 8 bytes
       before it.  '' for nil or an implausible length. }
-    function ReadBlaiseString(AData: QWord): String;
+    function ReadBlaiseString(AData: UInt64): String;
     { The innermost frame with a source line, skipping RTL frames that have
       none; False when no frame has one. }
     function FirstSourceFrame(out AFrame: TStackFrame): Boolean;
@@ -105,14 +105,14 @@ type
     procedure PrepareProcess;
     function LoadSourceFile(const FileName: String): TStringList;
     procedure BuildFrameCache;
-    function MakeStackFrame(AIndex: Integer; AAddress: QWord): TStackFrame;
+    function MakeStackFrame(AIndex: Int; AAddress: UInt64): TStackFrame;
     procedure ResetSelectedFrame;
     { The step just taken (ABefore -> AAfter) called into new code: its
       return address and the stack pointer once it has returned. }
     function IsCallInto(const ABefore, AAfter: TRegisters;
-      out AReturnAddr, AReturnSP: QWord): Boolean;
+      out AReturnAddr, AReturnSP: UInt64): Boolean;
     { Run until the call returns to AReturnAddr with the stack at AReturnSP. }
-    function RunToReturn(AReturnAddr, AReturnSP: QWord): TRunToReturnResult;
+    function RunToReturn(AReturnAddr, AReturnSP: UInt64): TRunToReturnResult;
     { Print where a step stopped. }
     procedure ReportStepStop;
     procedure ApplyFrameOverrides;
@@ -126,12 +126,12 @@ type
     { ICommandHandler - Session management }
     function LoadProgram(const BinaryPath: String): Boolean;
     function SetCommandLineArgs(const Args: array of String): Boolean;
-    function Attach(PID: Integer): Boolean;
+    function Attach(PID: Int): Boolean;
     function Detach: Boolean;
 
     { ICommandHandler - Execution control }
     function Run: Boolean;
-    function Continue: Boolean;
+    function Resume: Boolean;
     function Step: Boolean;
     function StepLine: Boolean;
     function StepInto: Boolean;
@@ -146,7 +146,7 @@ type
 
     { Conditional breakpoint support }
     function SetBreakpointCondition(Handle: TBreakpointHandle;
-      CondType: TBreakpointConditionType; Count: Integer): Boolean;
+      CondType: TBreakpointConditionType; Count: Int): Boolean;
     function SetBreakpointExprCondition(Handle: TBreakpointHandle;
       const Expr: String): Boolean;
     procedure SetBreakpointCommands(Handle: TBreakpointHandle;
@@ -178,31 +178,31 @@ type
     function EvaluateArraySlice(const VarName: String;
                                 LowIndex, HighIndex: Int64): TVariableValueArray;
     function SetVariable(const VarName, Value: String): Boolean;
-    function GetCallStack(Limit: Integer = 0): TStringArray;
+    function GetCallStack(Limit: Int = 0): TStringArray;
     { The call stack as records (GetCallStack formats these). }
-    function GetStackFrames(Limit: Integer = 0): TStackFrameArray;
+    function GetStackFrames(Limit: Int = 0): TStackFrameArray;
     { The source position the process is stopped at; False when it is not
       paused or the address has no line information. }
-    function GetCurrentLocation(out FileName: String; out LineNumber: Integer): Boolean;
+    function GetCurrentLocation(out FileName: String; out LineNumber: Int): Boolean;
 
     { Source listing }
-    function GetSourceLines(const FileName: String; Line: Integer;
-      Before: Integer = 5; After: Integer = 10): TStringArray;
+    function GetSourceLines(const FileName: String; Line: Int;
+      Before: Int = 5; After: Int = 10): TStringArray;
 
     { Frame navigation }
-    function SelectFrame(Index: Integer): Boolean;
+    function SelectFrame(Index: Int): Boolean;
     function FrameUp: Boolean;
     function FrameDown: Boolean;
-    function GetSelectedFrameRIP: QWord;
+    function GetSelectedFrameRIP: UInt64;
 
     { ICommandHandler - State query }
     function GetState: TDebuggerState;
 
     { Properties }
     property State: TDebuggerState read FState;
-    property SelectedFrameIndex: Integer read FSelectedFrameIndex;
+    property SelectedFrameIndex: Int read FSelectedFrameIndex;
     property BinaryPath: String read FBinaryPath;
-    property AttachedPID: Integer read FAttachedPID;
+    property AttachedPID: Int read FAttachedPID;
     property CatchExceptions: Boolean read FCatchExceptions write FCatchExceptions;
     { Exception info from the last HandleExceptionBreakpoint call.
       IsValid=False if the last stop was not an exception. Cleared at Run/Continue/Step. }
@@ -216,7 +216,7 @@ implementation
 constructor TDebuggerEngine.Create(AProcessController: IProcessController;
   ADebugInfoReader: IDebugInfoReader; AArchAdapter: IArchAdapter);
 begin
-  inherited Create;
+  inherited Create();
 
   FProcessController := AProcessController;
   FDebugInfoReader := ADebugInfoReader;
@@ -227,10 +227,7 @@ begin
   SetLength(FBreakpoints, 0);
   FRaiseBreakpointAddr := 0;
   FCatchExceptions := True;
-  FSourceCache := TStringList.Create;
-  FSourceCache.OwnsObjects := True;
-  FSourceCache.Sorted := True;
-  FSourceCache.Duplicates := dupIgnore;
+  FSourceCache := TDictionary<String, TStringList>.Create();
   FSelectedFrameIndex := 0;
   FFrameCacheValid := False;
 
@@ -255,11 +252,11 @@ end;
 destructor TDebuggerEngine.Destroy;
 begin
   if FState <> dsIdle then
-    Detach;
+    Detach();
 
-  FSourceCache.Free;
-  FTypeSystem.Free;
-  inherited Destroy;
+  FSourceCache.Free();
+  FTypeSystem.Free();
+  inherited Destroy();
 end;
 
 { Session management }
@@ -268,17 +265,17 @@ end;
   order) or fat/universal magic. }
 function IsMachOFile(const BinaryPath: String): Boolean;
 var
-  F: TFileStream;
-  Magic: Cardinal;
+  F: TFileInputStream;
+  Magic: UInt32;
 begin
   Result := False;
+  Magic := 0;
   try
-    F := TFileStream.Create(BinaryPath, fmOpenRead or fmShareDenyNone);
+    F := TFileInputStream.Create(BinaryPath);
     try
-      if F.Read(Magic, SizeOf(Magic)) <> SizeOf(Magic) then
-        Exit;
+      ReadExact(F, @Magic, SizeOf(Magic));
     finally
-      F.Free;
+      F.Free();
     end;
   except
     Exit;
@@ -319,7 +316,7 @@ begin
   Result := FProcessController.SetCommandLineArgs(Args);
 end;
 
-function TDebuggerEngine.Attach(PID: Integer): Boolean;
+function TDebuggerEngine.Attach(PID: Int): Boolean;
 begin
   Result := False;
 
@@ -344,8 +341,8 @@ begin
     went to its link-time address) and no exception hooks. }
   if FBinaryPath <> '' then
   begin
-    PrepareProcess;
-    ApplyPendingBreakpoints;
+    PrepareProcess();
+    ApplyPendingBreakpoints();
   end;
 
   WriteLn(StdErr, '[INFO] Attached to process ', PID);
@@ -365,7 +362,7 @@ begin
   if gVerbose then
     WriteLn(StdErr, '[INFO] Detaching from process ', FAttachedPID, '...');
 
-  if not FProcessController.Detach then
+  if not FProcessController.Detach() then
   begin
     WriteLn(StdErr, '[ERROR] Failed to detach from process');
     Exit;
@@ -383,8 +380,8 @@ end;
   ASLR slide and set the internal breakpoints on the runtime's hooks. }
 procedure TDebuggerEngine.PrepareProcess;
 var
-  LoadBase: QWord;
-  Slide: QWord;
+  LoadBase: UInt64;
+  Slide: UInt64;
 begin
   Slide := 0;
   { Compute ASLR/PIE slide for position-independent executables.
@@ -400,7 +397,7 @@ begin
       Slide := LoadBase;
       FDebugInfoReader.SetSlide(Slide);
       if gVerbose then
-        WriteLn(StdErr, '[DEBUG] PIE binary detected — slide set to $', HexStr(Slide, 16));
+        WriteLn(StdErr, '[DEBUG] PIE binary detected — slide set to $', IntToHex(Slide, 16));
     end
     else
     begin
@@ -433,14 +430,14 @@ begin
     if not FProcessController.SetBreakpoint(FRunErrorBreakpointAddr) then
       FRunErrorBreakpointAddr := 0
     else if gVerbose then
-      WriteLn(StdErr, '[DEBUG] Runtime-error breakpoint set at $', HexStr(FRunErrorBreakpointAddr, 16));
+      WriteLn(StdErr, '[DEBUG] Runtime-error breakpoint set at $', IntToHex(FRunErrorBreakpointAddr, 16));
   end;
   if FRaiseBreakpointAddr <> 0 then
   begin
     if FProcessController.SetBreakpoint(FRaiseBreakpointAddr) then
     begin
       if gVerbose then
-        WriteLn(StdErr, '[DEBUG] Exception breakpoint set at $', HexStr(FRaiseBreakpointAddr, 16));
+        WriteLn(StdErr, '[DEBUG] Exception breakpoint set at $', IntToHex(FRaiseBreakpointAddr, 16));
     end
     else
       FRaiseBreakpointAddr := 0;
@@ -459,7 +456,7 @@ function TDebuggerEngine.Run: Boolean;
 begin
   Result := False;
   FLastException.IsValid := False;
-  ResetSelectedFrame;
+  ResetSelectedFrame();
 
   if FState <> dsIdle then
   begin
@@ -484,25 +481,25 @@ begin
 
   FState := dsPaused;
 
-  PrepareProcess;
-  ApplyPendingBreakpoints;
+  PrepareProcess();
+  ApplyPendingBreakpoints();
 
   WriteLn(StdErr, '[INFO] Program started and paused at entry point');
   WriteLn(StdErr, '[INFO] You can now set breakpoints and use "continue" to start execution');
   Result := True;
 end;
 
-function TDebuggerEngine.Continue: Boolean;
+function TDebuggerEngine.Resume: Boolean;
 var
-  BpAddr: QWord;
-  Idx: Integer;
+  BpAddr: UInt64;
+  Idx: Int;
   ConditionMet: Boolean;
-  WatchSlot: Integer;
+  WatchSlot: Int;
   NewValue: TVariableValue;
 begin
   Result := False;
   FLastException.IsValid := False;
-  ResetSelectedFrame;
+  ResetSelectedFrame();
 
   if FState <> dsPaused then
   begin
@@ -514,14 +511,14 @@ begin
     WriteLn(StdErr, '[INFO] Continuing process...');
 
   repeat
-    if not FProcessController.Continue then
+    if not FProcessController.Resume() then
     begin
       WriteLn(StdErr, '[ERROR] Failed to continue process');
       Exit;
     end;
 
     { Check if process exited }
-    if FProcessController.GetCurrentAddress = 0 then
+    if FProcessController.GetCurrentAddress() = 0 then
     begin
       if gVerbose then
         WriteLn(StdErr, '[INFO] Process terminated');
@@ -531,7 +528,7 @@ begin
     end;
 
     { Check if a hardware watchpoint fired }
-    WatchSlot := FProcessController.GetFiredWatchpoint;
+    WatchSlot := FProcessController.GetFiredWatchpoint();
     if WatchSlot >= 0 then
     begin
       { Find matching watchpoint entry }
@@ -559,12 +556,12 @@ begin
 
     { Check if we hit the internal exception breakpoint }
     ConditionMet := True;
-    BpAddr := FProcessController.GetLastBreakpointAddress;
+    BpAddr := FProcessController.GetLastBreakpointAddress();
     if (FRaiseBreakpointAddr <> 0) and (BpAddr = FRaiseBreakpointAddr) then
     begin
       if FCatchExceptions then
       begin
-        HandleExceptionBreakpoint;
+        HandleExceptionBreakpoint();
         Result := True;
         Exit;
       end
@@ -581,7 +578,7 @@ begin
       this is the last chance to look at it. }
     if (FRunErrorBreakpointAddr <> 0) and (BpAddr = FRunErrorBreakpointAddr) then
     begin
-      HandleRuntimeErrorBreakpoint;
+      HandleRuntimeErrorBreakpoint();
       Result := True;
       Exit;
     end;
@@ -659,7 +656,7 @@ begin
 
   if gVerbose then WriteLn(StdErr, '[INFO] Stepping...');
 
-  if not FProcessController.Step then
+  if not FProcessController.Step() then
   begin
     WriteLn(StdErr, '[ERROR] Failed to step');
     Exit;
@@ -671,11 +668,11 @@ end;
 
 function TDebuggerEngine.StepLine: Boolean;
 var
-  CurrentAddr: QWord;
+  CurrentAddr: UInt64;
   CurrentLine: TLineInfo;
-  NextLineNum: Cardinal;
+  NextLineNum: UInt32;
   LineEntries: TLineInfoArray;
-  I: Integer;
+  I: Int;
   TempBreakpoints: array of TBreakpointHandle;
   BreakpointHit: Boolean;
   CurrentScope: TFunctionInfo;
@@ -684,7 +681,7 @@ var
 begin
   Result := False;
   FLastException.IsValid := False;
-  ResetSelectedFrame;
+  ResetSelectedFrame();
 
   if FState <> dsPaused then
   begin
@@ -695,9 +692,9 @@ begin
   // Get current address
   // Use last breakpoint address if available (we just handled a breakpoint and RIP moved)
   // Otherwise use current RIP
-  CurrentAddr := FProcessController.GetLastBreakpointAddress;
+  CurrentAddr := FProcessController.GetLastBreakpointAddress();
   if CurrentAddr = 0 then
-    CurrentAddr := FProcessController.GetCurrentAddress;
+    CurrentAddr := FProcessController.GetCurrentAddress();
 
   if CurrentAddr = 0 then
   begin
@@ -741,7 +738,7 @@ begin
 
   // Find all addresses for lines AFTER the current line and within the current function scope.
   // NOTE: We must NOT use bare 'Continue;' in this loop because FPC resolves it
-  // to TDebuggerEngine.Continue (the method) rather than the loop-control keyword.
+  // to TDebuggerEngine.Resume (the method) rather than the loop-control keyword.
   if gVerbose then
     WriteLn(StdErr, '[DEBUG] StepLine: scanning ', Length(LineEntries), ' entries, currentLine=', CurrentLine.LineNumber);
   SetLength(TempBreakpoints, 0);
@@ -797,7 +794,7 @@ begin
     begin
       if gVerbose then
         WriteLn(StdErr, '[INFO] Last line of ', CurrentScope.Name, ': stepping out');
-      Exit(StepOut);
+      Exit(StepOut());
     end;
     WriteLn(StdErr, '[ERROR] No subsequent lines found (might be at end of program)');
     WriteLn(StdErr, '[INFO] Current line ', CurrentLine.LineNumber, ' appears to be the last line with debug info');
@@ -807,7 +804,7 @@ begin
   if gVerbose then WriteLn(StdErr, '[INFO] Stepping to next line...');
 
   // Continue until we hit one of the temporary breakpoints
-  if not FProcessController.Continue then
+  if not FProcessController.Resume() then
   begin
     WriteLn(StdErr, '[ERROR] Failed to continue');
     // Clean up temporary breakpoints only if still attached
@@ -821,7 +818,7 @@ begin
   end;
 
   // Check if process exited during continue
-  if FProcessController.GetCurrentAddress = 0 then
+  if FProcessController.GetCurrentAddress() = 0 then
   begin
     WriteLn(StdErr, '[INFO] Process terminated during step');
     FState := dsTerminated;
@@ -831,9 +828,9 @@ begin
 
   // Get new address to see which line we're on
   // Use last breakpoint address (temp breakpoint we just hit) instead of current RIP
-  CurrentAddr := FProcessController.GetLastBreakpointAddress;
+  CurrentAddr := FProcessController.GetLastBreakpointAddress();
   if CurrentAddr = 0 then
-    CurrentAddr := FProcessController.GetCurrentAddress;
+    CurrentAddr := FProcessController.GetCurrentAddress();
 
   if FDebugInfoReader.FindLineByAddress(CurrentAddr, CurrentLine) then
   begin
@@ -850,20 +847,20 @@ end;
 
 function TDebuggerEngine.StepInto: Boolean;
 var
-  StartAddr: QWord;
+  StartAddr: UInt64;
   StartLine: TLineInfo;
-  CurrentAddr: QWord;
+  CurrentAddr: UInt64;
   CurrentLine: TLineInfo;
-  MaxSteps: Integer;
+  MaxSteps: Int;
   MainFunc: TFunctionInfo;
   TempBp: TBreakpointHandle;
   CurrentFunc: TFunctionInfo;
   Before, After: TRegisters;
-  ReturnAddr, ReturnSP: QWord;
+  ReturnAddr, ReturnSP: UInt64;
 begin
   Result := False;
   FLastException.IsValid := False;
-  ResetSelectedFrame;
+  ResetSelectedFrame();
 
   if FState <> dsPaused then
   begin
@@ -873,9 +870,9 @@ begin
 
   // Use last breakpoint address as the source anchor — RIP may have advanced
   // during breakpoint handling (single-step to re-execute original instruction).
-  StartAddr := FProcessController.GetLastBreakpointAddress;
+  StartAddr := FProcessController.GetLastBreakpointAddress();
   if StartAddr = 0 then
-    StartAddr := FProcessController.GetCurrentAddress;
+    StartAddr := FProcessController.GetCurrentAddress();
 
   if StartAddr = 0 then
   begin
@@ -904,15 +901,15 @@ begin
       end;
       SetTemporary(TempBp);
 
-      if not FProcessController.Continue then
+      if not FProcessController.Resume() then
       begin
         WriteLn(StdErr, '[ERROR] Failed to continue to program entry');
         Exit;
       end;
 
-      CurrentAddr := FProcessController.GetLastBreakpointAddress;
+      CurrentAddr := FProcessController.GetLastBreakpointAddress();
       if CurrentAddr = 0 then
-        CurrentAddr := FProcessController.GetCurrentAddress;
+        CurrentAddr := FProcessController.GetCurrentAddress();
       if CurrentAddr = 0 then
       begin
         WriteLn(StdErr, '[INFO] Process terminated before reaching program entry');
@@ -939,13 +936,13 @@ begin
     // inside mapped user code.
     MaxSteps := 2000000;
     repeat
-      if not FProcessController.Step then
+      if not FProcessController.Step() then
       begin
         WriteLn(StdErr, '[ERROR] Failed to single-step');
         Exit;
       end;
 
-      CurrentAddr := FProcessController.GetCurrentAddress;
+      CurrentAddr := FProcessController.GetCurrentAddress();
       if CurrentAddr = 0 then
       begin
         WriteLn(StdErr, '[INFO] Process terminated during step');
@@ -986,14 +983,14 @@ begin
     Exit;
   end;
   repeat
-    if not FProcessController.Step then
+    if not FProcessController.Step() then
     begin
       WriteLn(StdErr, '[ERROR] Failed to single-step');
       Exit;
     end;
 
     // Detect process exit during stepping
-    CurrentAddr := FProcessController.GetCurrentAddress;
+    CurrentAddr := FProcessController.GetCurrentAddress();
     if CurrentAddr = 0 then
     begin
       WriteLn(StdErr, '[INFO] Process terminated during step');
@@ -1019,7 +1016,7 @@ begin
           rrArrived: ;
           rrStoppedElsewhere:
           begin
-            ReportStepStop;
+            ReportStepStop();
             Exit(True);
           end;
           rrTerminated:
@@ -1042,18 +1039,18 @@ begin
           to reach, so let the program run on. }
         if gVerbose then
           WriteLn(StdErr, '[INFO] StepInto: left code with debug info; continuing');
-        if not FProcessController.Continue then
+        if not FProcessController.Resume() then
         begin
           WriteLn(StdErr, '[ERROR] Failed to continue');
           Exit;
         end;
-        if FProcessController.GetCurrentAddress = 0 then
+        if FProcessController.GetCurrentAddress() = 0 then
         begin
           WriteLn(StdErr, '[INFO] Process terminated during step');
           FState := dsTerminated;
           Exit(True);
         end;
-        ReportStepStop;
+        ReportStepStop();
         Exit(True);
       end;
     end;
@@ -1078,58 +1075,17 @@ begin
 end;
 
 function TDebuggerEngine.IsCallInto(const ABefore, AAfter: TRegisters;
-  out AReturnAddr, AReturnSP: QWord): Boolean;
-{$IFDEF CPUX86_64}
-var
-  Ret: QWord;
-{$ENDIF}
-{$IFDEF CPUI386}
-var
-  Ret: Cardinal;
-{$ENDIF}
+  out AReturnAddr, AReturnSP: UInt64): Boolean;
 begin
-  Result := False;
-  AReturnAddr := 0;
-  AReturnSP := 0;
-  {$IFDEF CPUAARCH64}
-  { bl/blr put the address after the call in LR; a ret or a branch leaves
-    PC there (ret) or LR untouched. }
-  if (AAfter.X[30] = ABefore.PC + 4) and (AAfter.PC <> ABefore.PC + 4) then
-  begin
-    AReturnAddr := AAfter.X[30];
-    AReturnSP := AAfter.SP;
-    Result := True;
-  end;
-  {$ENDIF}
-  {$IFDEF CPUX86_64}
-  { A call pushes the return address, just past the call instruction. }
-  if (AAfter.RSP = ABefore.RSP - 8) and
-     FProcessController.ReadMemory(AAfter.RSP, 8, Ret) and
-     (Ret > ABefore.RIP) and (Ret <= ABefore.RIP + 15) then
-  begin
-    AReturnAddr := Ret;
-    AReturnSP := AAfter.RSP + 8;
-    Result := True;
-  end;
-  {$ENDIF}
-  {$IFDEF CPUI386}
-  if (AAfter.ESP = ABefore.ESP - 4) and
-     FProcessController.ReadMemory(AAfter.ESP, 4, Ret) and
-     (Ret > ABefore.EIP) and (Ret <= ABefore.EIP + 15) then
-  begin
-    AReturnAddr := Ret;
-    AReturnSP := AAfter.ESP + 4;
-    Result := True;
-  end;
-  {$ENDIF}
+  Result := FArchAdapter.IsCallInto(ABefore, AAfter, AReturnAddr, AReturnSP);
 end;
 
-function TDebuggerEngine.RunToReturn(AReturnAddr, AReturnSP: QWord): TRunToReturnResult;
+function TDebuggerEngine.RunToReturn(AReturnAddr, AReturnSP: UInt64): TRunToReturnResult;
 var
   Handle: TBreakpointHandle;
   Owned: Boolean;
   Regs: TRegisters;
-  StopAddr, SP: QWord;
+  StopAddr, SP: UInt64;
 begin
   Result := rrFailed;
   { A breakpoint the user already has there stays theirs. }
@@ -1144,23 +1100,21 @@ begin
   end;
   try
     repeat
-      if not FProcessController.Continue then
+      if not FProcessController.Resume() then
       begin
         WriteLn(StdErr, '[ERROR] Failed to continue');
         Exit;
       end;
-      if FProcessController.GetCurrentAddress = 0 then
+      if FProcessController.GetCurrentAddress() = 0 then
         Exit(rrTerminated);
-      StopAddr := FProcessController.GetLastBreakpointAddress;
+      StopAddr := FProcessController.GetLastBreakpointAddress();
       if StopAddr = 0 then
-        StopAddr := FProcessController.GetCurrentAddress;
+        StopAddr := FProcessController.GetCurrentAddress();
       if StopAddr <> AReturnAddr then
         Exit(rrStoppedElsewhere);
       if not FProcessController.GetRegisters(Regs) then
         Exit;
-      {$IFDEF CPUAARCH64} SP := Regs.SP; {$ENDIF}
-      {$IFDEF CPUX86_64} SP := Regs.RSP; {$ENDIF}
-      {$IFDEF CPUI386} SP := Regs.ESP; {$ENDIF}
+      SP := Regs.SP;
       { A deeper (recursive) activation reached the same address: the call
         has not returned yet. }
     until SP >= AReturnSP;
@@ -1173,12 +1127,12 @@ end;
 
 procedure TDebuggerEngine.ReportStepStop;
 var
-  Addr: QWord;
+  Addr: UInt64;
   Line: TLineInfo;
 begin
-  Addr := FProcessController.GetLastBreakpointAddress;
+  Addr := FProcessController.GetLastBreakpointAddress();
   if Addr = 0 then
-    Addr := FProcessController.GetCurrentAddress;
+    Addr := FProcessController.GetCurrentAddress();
   if FDebugInfoReader.FindLineByAddress(Addr, Line) then
     WriteLn('[INFO] Stepped to line: ', Line.FileName, ':', Line.LineNumber)
   else
@@ -1188,22 +1142,22 @@ end;
 function TDebuggerEngine.StepOver: Boolean;
 begin
   { StepOver is an alias for StepLine (step to next source line, skipping over calls) }
-  Result := StepLine;
+  Result := StepLine();
 end;
 
 function TDebuggerEngine.StepOut: Boolean;
 var
   Regs: TRegisters;
-  ReturnAddr: QWord;
+  ReturnAddr: UInt64;
   TempBp: TBreakpointHandle;
-  CurrentAddr: QWord;
+  CurrentAddr: UInt64;
   CurrentLine: TLineInfo;
   FuncInfo: TFunctionInfo;
   AtEntry: Boolean;
 begin
   Result := False;
   FLastException.IsValid := False;
-  ResetSelectedFrame;
+  ResetSelectedFrame();
 
   if FState <> dsPaused then
   begin
@@ -1217,68 +1171,17 @@ begin
     Exit;
   end;
 
-  {$IFDEF CPUX86_64}
-  AtEntry := False;
-  if FDebugInfoReader.FindFunctionByAddress(Regs.RIP, FuncInfo) then
-    AtEntry := (Regs.RIP = FuncInfo.LowPC);
-
-  if AtEntry then
-  begin
-    if not FProcessController.ReadMemory(Regs.RSP, 8, ReturnAddr) then
-    begin
-      WriteLn(StdErr, '[ERROR] Failed to read return address from stack');
-      Exit;
-    end;
-  end
-  else
-  begin
-    if not FProcessController.ReadMemory(Regs.RBP + 8, 8, ReturnAddr) then
-    begin
-      WriteLn(StdErr, '[ERROR] Failed to read return address from stack');
-      Exit;
-    end;
-  end;
-  {$ENDIF}
-  {$IFDEF CPUI386}
-  AtEntry := False;
-  if FDebugInfoReader.FindFunctionByAddress(Regs.EIP, FuncInfo) then
-    AtEntry := (Regs.EIP = FuncInfo.LowPC);
-
-  if AtEntry then
-  begin
-    if not FProcessController.ReadMemory(Regs.ESP, 4, ReturnAddr) then
-    begin
-      WriteLn(StdErr, '[ERROR] Failed to read return address from stack');
-      Exit;
-    end;
-  end
-  else
-  begin
-    if not FProcessController.ReadMemory(Regs.EBP + 4, 4, ReturnAddr) then
-    begin
-      WriteLn(StdErr, '[ERROR] Failed to read return address from stack');
-      Exit;
-    end;
-  end;
-  {$ENDIF}
-  {$IFDEF CPUAARCH64}
-  { At entry the return address is still in LR; once the prologue has run
-    (stp x29, x30, [sp, #-N]!; mov x29, sp) it is in the frame record. }
+  { At the entry the frame is not built yet: the return address is in the
+    link register or on top of the stack; after the prologue it is in the
+    frame record. }
   AtEntry := False;
   if FDebugInfoReader.FindFunctionByAddress(Regs.PC, FuncInfo) then
     AtEntry := (Regs.PC = FuncInfo.LowPC);
-
-  if AtEntry then
-    ReturnAddr := Regs.X[30]
-  else
+  if not FArchAdapter.GetReturnAddress(Regs, AtEntry, ReturnAddr) then
   begin
-    if not FProcessController.ReadMemory(Regs.X[29] + 8, 8, ReturnAddr) then
-    begin
-      WriteLn(StdErr, '[ERROR] Failed to read return address from stack');
-      Exit;
-    end;
+    WriteLn(StdErr, '[ERROR] Failed to read return address from stack');
+    Exit;
   end;
-  {$ENDIF}
 
   if gVerbose then
     WriteLn(StdErr, '[DEBUG] StepOut: return address = 0x', IntToHex(ReturnAddr, 1));
@@ -1290,7 +1193,7 @@ begin
     Exit;
   end;
 
-  if not FProcessController.Continue then
+  if not FProcessController.Resume() then
   begin
     WriteLn(StdErr, '[ERROR] Failed to continue');
     if FState = dsPaused then
@@ -1298,7 +1201,7 @@ begin
     Exit;
   end;
 
-  if FProcessController.GetCurrentAddress = 0 then
+  if FProcessController.GetCurrentAddress() = 0 then
   begin
     WriteLn(StdErr, '[INFO] Process terminated during step-out');
     FState := dsTerminated;
@@ -1306,9 +1209,9 @@ begin
     Exit;
   end;
 
-  CurrentAddr := FProcessController.GetLastBreakpointAddress;
+  CurrentAddr := FProcessController.GetLastBreakpointAddress();
   if CurrentAddr = 0 then
-    CurrentAddr := FProcessController.GetCurrentAddress;
+    CurrentAddr := FProcessController.GetCurrentAddress();
 
   if FDebugInfoReader.FindLineByAddress(CurrentAddr, CurrentLine) then
     WriteLn('[INFO] Stepped to line: ', CurrentLine.FileName, ':', CurrentLine.LineNumber)
@@ -1327,18 +1230,18 @@ begin
     WriteLn(StdErr, '[ERROR] Process is not running');
     Exit;
   end;
-  Result := FProcessController.SendInterrupt;
+  Result := FProcessController.SendInterrupt();
 end;
 
 function TDebuggerEngine.ForceReturn(ReturnValue: Int64; HasValue: Boolean): Boolean;
 var
   Regs: TRegisters;
-  SavedRBP, ReturnAddr: QWord;
+  SavedRBP, ReturnAddr: UInt64;
   CurrentLine: TLineInfo;
 begin
   Result := False;
   FLastException.IsValid := False;
-  ResetSelectedFrame;
+  ResetSelectedFrame();
 
   if FState <> dsPaused then
   begin
@@ -1352,68 +1255,8 @@ begin
     Exit;
   end;
 
-  {$IFDEF CPUX86_64}
-  if not FProcessController.ReadMemory(Regs.RBP, 8, SavedRBP) then
-  begin
-    WriteLn(StdErr, '[ERROR] Failed to read saved RBP from stack');
+  if not FArchAdapter.PopFrame(Regs, ReturnValue, HasValue) then
     Exit;
-  end;
-
-  if not FProcessController.ReadMemory(Regs.RBP + 8, 8, ReturnAddr) then
-  begin
-    WriteLn(StdErr, '[ERROR] Failed to read return address from stack');
-    Exit;
-  end;
-
-  Regs.RSP := Regs.RBP + 16;
-  Regs.RBP := SavedRBP;
-  Regs.RIP := ReturnAddr;
-
-  if HasValue then
-    Regs.RAX := QWord(ReturnValue);
-  {$ENDIF}
-  {$IFDEF CPUI386}
-  if not FProcessController.ReadMemory(Regs.EBP, 4, SavedRBP) then
-  begin
-    WriteLn(StdErr, '[ERROR] Failed to read saved EBP from stack');
-    Exit;
-  end;
-
-  if not FProcessController.ReadMemory(Regs.EBP + 4, 4, ReturnAddr) then
-  begin
-    WriteLn(StdErr, '[ERROR] Failed to read return address from stack');
-    Exit;
-  end;
-
-  Regs.ESP := Regs.EBP + 8;
-  Regs.EBP := Cardinal(SavedRBP);
-  Regs.EIP := Cardinal(ReturnAddr);
-
-  if HasValue then
-    Regs.EAX := Cardinal(ReturnValue);
-  {$ENDIF}
-  {$IFDEF CPUAARCH64}
-  { Unwind as the epilogue would: mov sp, x29; ldp x29, x30, [sp], #16; ret }
-  if not FProcessController.ReadMemory(Regs.X[29], 8, SavedRBP) then
-  begin
-    WriteLn(StdErr, '[ERROR] Failed to read saved FP from stack');
-    Exit;
-  end;
-
-  if not FProcessController.ReadMemory(Regs.X[29] + 8, 8, ReturnAddr) then
-  begin
-    WriteLn(StdErr, '[ERROR] Failed to read return address from stack');
-    Exit;
-  end;
-
-  Regs.SP := Regs.X[29] + 16;
-  Regs.X[29] := SavedRBP;
-  Regs.X[30] := ReturnAddr;
-  Regs.PC := ReturnAddr;
-
-  if HasValue then
-    Regs.X[0] := QWord(ReturnValue);
-  {$ENDIF}
 
   if not FProcessController.SetRegisters(Regs) then
   begin
@@ -1435,24 +1278,23 @@ end;
 
 { Breakpoint helper methods }
 
-function TDebuggerEngine.ParseLocation(const Location: String; out Address: QWord): Boolean;
+function TDebuggerEngine.ParseLocation(const Location: String; out Address: UInt64): Boolean;
 var
   VarInfo: TVariableInfo;
   FuncInfo: TFunctionInfo;
-  ErrorCode: Integer;
-  ColonPos: Integer;
+  ColonPos: Int;
   FileName: String;
-  LineNum: Cardinal;
-  TempLineNum: LongInt;
+  LineNum: UInt32;
+  TempLineNum: Int32;
 begin
   Result := False;
 
   // Try parsing as file:line (e.g., "test.pas:22")
-  // Check if there's a colon and it's not at position 2 (which would be a drive letter on Windows)
+  // Check if there's a colon and it's not at index 1 (which would be a drive letter on Windows)
   ColonPos := Pos(':', Location);
-  if (ColonPos > 0) and (ColonPos <> 2) then
+  if (ColonPos >= 0) and (ColonPos <> 1) then
   begin
-    FileName := Copy(Location, 1, ColonPos - 1);
+    FileName := Copy(Location, 0, ColonPos);
     if TryStrToInt(Copy(Location, ColonPos + 1, Length(Location)), TempLineNum) then
     begin
       LineNum := TempLineNum;
@@ -1471,20 +1313,8 @@ begin
     end;
   end;
 
-  // Try parsing as hexadecimal address (e.g., "0x401000" or "$401000")
-  if (Pos('0x', LowerCase(Location)) = 1) or (Pos('$', Location) = 1) then
-  begin
-    Val(Location, Address, ErrorCode);
-    if ErrorCode = 0 then
-    begin
-      Result := True;
-      Exit;
-    end;
-  end;
-
-  // Try parsing as decimal address
-  Val(Location, Address, ErrorCode);
-  if ErrorCode = 0 then
+  // An address: hexadecimal ("0x401000" or "$401000") or decimal
+  if TryStrToUInt64(Location, Address) then
   begin
     Result := True;
     Exit;
@@ -1514,9 +1344,9 @@ begin
   WriteLn(StdErr, '[INFO] Location can be: file:line, hex address (0xNNNN), function name, or variable name');
 end;
 
-function TDebuggerEngine.FindBreakpointByHandle(Handle: TBreakpointHandle): Integer;
+function TDebuggerEngine.FindBreakpointByHandle(Handle: TBreakpointHandle): Int;
 var
-  I: Integer;
+  I: Int;
 begin
   Result := -1;
   for I := 0 to High(FBreakpoints) do
@@ -1529,9 +1359,9 @@ begin
   end;
 end;
 
-function TDebuggerEngine.FindBreakpointByAddress(Address: QWord): Integer;
+function TDebuggerEngine.FindBreakpointByAddress(Address: UInt64): Int;
 var
-  I: Integer;
+  I: Int;
 begin
   Result := -1;
   for I := 0 to High(FBreakpoints) do
@@ -1546,8 +1376,8 @@ end;
 
 procedure TDebuggerEngine.ApplyPendingBreakpoints;
 var
-  I: Integer;
-  Address: QWord;
+  I: Int;
+  Address: UInt64;
 begin
   for I := 0 to High(FBreakpoints) do
   begin
@@ -1585,23 +1415,23 @@ const
   FMESSAGE_OFFSET_NO_MONITOR = 8;  // FMessage offset without _MonitorData
 var
   Regs: TRegisters;
-  ObjPtr, RaiseAddr: QWord;
-  VMTPtr, ClassNamePtr, FMsgPtr: QWord;
+  ObjPtr, RaiseAddr: UInt64;
+  VMTPtr, ClassNamePtr, FMsgPtr: UInt64;
   Buf: array[0..7] of Byte;
   NameLen: Byte;
   NameBuf: array[0..255] of Byte;
   ExcClassName, ExcMessage: String;
-  FMsgOffset: Integer;
+  FMsgOffset: Int;
   HeaderBuf: array[0..7] of Byte;
-  MsgLen: LongInt;
+  MsgLen: Int32;
   MsgBuf: array of Byte;
-  I: Integer;
+  I: Int;
   LineInfo: TLineInfo;
-  InstSize: QWord;
+  InstSize: UInt64;
 begin
   if FRaiseIsBlaise then
   begin
-    HandleBlaiseRaise;
+    HandleBlaiseRaise();
     Exit;
   end;
   FLastException.IsRuntimeError := False;
@@ -1614,17 +1444,12 @@ begin
     Exit;
   end;
 
-  {$IF DEFINED(CPUX86_64)}
-  ObjPtr := Regs.RDI;
-  RaiseAddr := Regs.RSI;
-  {$ELSEIF DEFINED(CPUAARCH64)}
-  ObjPtr := Regs.X[0];
-  RaiseAddr := Regs.X[1];
-  {$ELSE}
-  { On i386, parameters are on the stack — not implemented yet }
-  WriteLn(StdErr, '[INFO] Exception raised (i386 parameter reading not implemented)');
-  Exit;
-  {$IFEND}
+  if not FArchAdapter.GetArgument(Regs, 0, ObjPtr) or
+     not FArchAdapter.GetArgument(Regs, 1, RaiseAddr) then
+  begin
+    WriteLn(StdErr, '[INFO] Exception raised (could not read its arguments)');
+    Exit;
+  end;
 
   if ObjPtr = 0 then
   begin
@@ -1634,29 +1459,29 @@ begin
 
   { Read VMT pointer from object }
   ExcClassName := '<unknown>';
-  FillChar(Buf, SizeOf(Buf), 0);
-  if FProcessController.ReadMemory(ObjPtr, 8, Buf) then
+  FillByte(Buf, SizeOf(Buf), 0);
+  if FProcessController.ReadMemory(ObjPtr, 8, @Buf) then
   begin
-    VMTPtr := PQWord(@Buf)^;
+    VMTPtr := PUInt64(@Buf)^;
     if VMTPtr <> 0 then
     begin
       { Read class name pointer from VMT + 24 }
-      FillChar(Buf, SizeOf(Buf), 0);
-      if FProcessController.ReadMemory(VMTPtr + VMT_CLASSNAME_OFFSET, 8, Buf) then
+      FillByte(Buf, SizeOf(Buf), 0);
+      if FProcessController.ReadMemory(VMTPtr + VMT_CLASSNAME_OFFSET, 8, @Buf) then
       begin
-        ClassNamePtr := PQWord(@Buf)^;
+        ClassNamePtr := PUInt64(@Buf)^;
         if ClassNamePtr <> 0 then
         begin
           { Read ShortString: length byte + characters }
           NameLen := 0;
-          if FProcessController.ReadMemory(ClassNamePtr, 1, NameLen) and (NameLen > 0) then
+          if FProcessController.ReadMemory(ClassNamePtr, 1, @NameLen) and (NameLen > 0) then
           begin
-            FillChar(NameBuf, SizeOf(NameBuf), 0);
-            if FProcessController.ReadMemory(ClassNamePtr + 1, NameLen, NameBuf) then
+            FillByte(NameBuf, SizeOf(NameBuf), 0);
+            if FProcessController.ReadMemory(ClassNamePtr + 1, NameLen, @NameBuf) then
             begin
               SetLength(ExcClassName, NameLen);
               for I := 0 to NameLen - 1 do
-                ExcClassName[I + 1] := Chr(NameBuf[I]);
+                ExcClassName[I] := NameBuf[I];
             end;
           end;
         end;
@@ -1664,10 +1489,10 @@ begin
 
       { Determine FMessage offset by checking instance size }
       FMsgOffset := FMESSAGE_OFFSET_MONITOR;  // Default: with _MonitorData
-      FillChar(Buf, SizeOf(Buf), 0);
-      if FProcessController.ReadMemory(VMTPtr, 8, Buf) then
+      FillByte(Buf, SizeOf(Buf), 0);
+      if FProcessController.ReadMemory(VMTPtr, 8, @Buf) then
       begin
-        InstSize := PQWord(@Buf)^;
+        InstSize := PUInt64(@Buf)^;
         { If this class's instance size < 32, assume no monitor data }
         if InstSize < 32 then
           FMsgOffset := FMESSAGE_OFFSET_NO_MONITOR;
@@ -1677,25 +1502,25 @@ begin
 
   { Read FMessage (AnsiString) }
   ExcMessage := '';
-  FillChar(Buf, SizeOf(Buf), 0);
-  if FProcessController.ReadMemory(ObjPtr + QWord(FMsgOffset), 8, Buf) then
+  FillByte(Buf, SizeOf(Buf), 0);
+  if FProcessController.ReadMemory(ObjPtr + UInt64(FMsgOffset), 8, @Buf) then
   begin
-    FMsgPtr := PQWord(@Buf)^;
+    FMsgPtr := PUInt64(@Buf)^;
     if FMsgPtr <> 0 then
     begin
       { Read AnsiString length at Ptr - 8 }
-      FillChar(HeaderBuf, SizeOf(HeaderBuf), 0);
-      if FProcessController.ReadMemory(FMsgPtr - 8, 8, HeaderBuf) then
+      FillByte(HeaderBuf, SizeOf(HeaderBuf), 0);
+      if FProcessController.ReadMemory(FMsgPtr - 8, 8, @HeaderBuf) then
       begin
-        MsgLen := PLongInt(@HeaderBuf)^;
+        MsgLen := PInt32(@HeaderBuf)^;
         if (MsgLen > 0) and (MsgLen <= 65536) then
         begin
           SetLength(MsgBuf, MsgLen);
-          if FProcessController.ReadMemory(FMsgPtr, MsgLen, MsgBuf[0]) then
+          if FProcessController.ReadMemory(FMsgPtr, MsgLen, @MsgBuf[0]) then
           begin
             SetLength(ExcMessage, MsgLen);
             for I := 0 to MsgLen - 1 do
-              ExcMessage[I + 1] := Chr(MsgBuf[I]);
+              ExcMessage[I] := MsgBuf[I];
           end;
         end
         else if (MsgLen < 0) or (MsgLen > 65536) then
@@ -1705,24 +1530,24 @@ begin
             FMsgOffset := FMESSAGE_OFFSET_NO_MONITOR
           else
             FMsgOffset := FMESSAGE_OFFSET_MONITOR;
-          FillChar(Buf, SizeOf(Buf), 0);
-          if FProcessController.ReadMemory(ObjPtr + QWord(FMsgOffset), 8, Buf) then
+          FillByte(Buf, SizeOf(Buf), 0);
+          if FProcessController.ReadMemory(ObjPtr + UInt64(FMsgOffset), 8, @Buf) then
           begin
-            FMsgPtr := PQWord(@Buf)^;
+            FMsgPtr := PUInt64(@Buf)^;
             if FMsgPtr <> 0 then
             begin
-              FillChar(HeaderBuf, SizeOf(HeaderBuf), 0);
-              if FProcessController.ReadMemory(FMsgPtr - 8, 8, HeaderBuf) then
+              FillByte(HeaderBuf, SizeOf(HeaderBuf), 0);
+              if FProcessController.ReadMemory(FMsgPtr - 8, 8, @HeaderBuf) then
               begin
-                MsgLen := PLongInt(@HeaderBuf)^;
+                MsgLen := PInt32(@HeaderBuf)^;
                 if (MsgLen > 0) and (MsgLen <= 65536) then
                 begin
                   SetLength(MsgBuf, MsgLen);
-                  if FProcessController.ReadMemory(FMsgPtr, MsgLen, MsgBuf[0]) then
+                  if FProcessController.ReadMemory(FMsgPtr, MsgLen, @MsgBuf[0]) then
                   begin
                     SetLength(ExcMessage, MsgLen);
                     for I := 0 to MsgLen - 1 do
-                      ExcMessage[I + 1] := Chr(MsgBuf[I]);
+                      ExcMessage[I] := MsgBuf[I];
                   end;
                 end;
               end;
@@ -1741,7 +1566,7 @@ begin
   if (RaiseAddr <> 0) and FDebugInfoReader.FindLineByAddress(RaiseAddr, LineInfo) then
   begin
     FLastException.SourceFile := LineInfo.FileName;
-    FLastException.SourceLine := Integer(LineInfo.LineNumber);
+    FLastException.SourceLine := Int(LineInfo.LineNumber);
   end
   else
   begin
@@ -1751,22 +1576,24 @@ begin
 
 end;
 
-function TDebuggerEngine.ReadWord(AAddr: QWord; out AValue: QWord): Boolean;
+function TDebuggerEngine.ReadWord(AAddr: UInt64; out AValue: UInt64): Boolean;
 var
   Buf: array[0..7] of Byte;
 begin
   AValue := 0;
-  FillChar(Buf, SizeOf(Buf), 0);
-  Result := (AAddr <> 0) and FProcessController.ReadMemory(AAddr, 8, Buf);
+  FillByte(Buf, SizeOf(Buf), 0);
+  { a word of the debuggee: 8 bytes, or 4 on a 32-bit CPU (zero-extended) }
+  Result := (AAddr <> 0) and
+    FProcessController.ReadMemory(AAddr, FArchAdapter.GetPointerSize(), @Buf);
   if Result then
-    AValue := PQWord(@Buf)^;
+    AValue := PUInt64(@Buf)^;
 end;
 
-function TDebuggerEngine.ReadBlaiseString(AData: QWord): String;
+function TDebuggerEngine.ReadBlaiseString(AData: UInt64): String;
 var
-  Len: QWord;
+  Len: UInt64;
   Buf: array of Byte;
-  I: Integer;
+  I: Int;
 begin
   Result := '';
   if not ReadWord(AData - 8, Len) then
@@ -1774,37 +1601,36 @@ begin
   if (Int64(Len) <= 0) or (Len > 65536) then
     Exit;
   SetLength(Buf, Len);
-  if not FProcessController.ReadMemory(AData, Len, Buf[0]) then
+  if not FProcessController.ReadMemory(AData, Len, @Buf[0]) then
     Exit;
   SetLength(Result, Len);
-  for I := 0 to Integer(Len) - 1 do
-    Result[I + 1] := Chr(Buf[I]);
+  for I := 0 to Int(Len) - 1 do
+    Result[I] := Buf[I];
 end;
 
-function TDebuggerEngine.IsHookEntry(AAddr: QWord): Boolean;
+function TDebuggerEngine.IsHookEntry(AAddr: UInt64): Boolean;
 begin
   Result := (AAddr <> 0) and
     (((AAddr = FRaiseBreakpointAddr) and FRaiseIsBlaise) or
      (AAddr = FRunErrorBreakpointAddr));
 end;
 
-function TDebuggerEngine.HookEntryStep(AAddr: QWord): Integer;
+function TDebuggerEngine.HookEntryStep(AAddr: UInt64): Int;
 begin
   Result := -1;
   if IsHookEntry(AAddr) then
     Result := 0
-  {$IFDEF CPUX86_64}
-  { Blaise begins every routine with pushq %rbp, one byte }
-  else if (AAddr > 0) and IsHookEntry(AAddr - 1) then
-    Result := 1
-  {$ENDIF}
-  ;
+  { Blaise begins every x86 routine with pushq %rbp, one byte: a stop may be
+    reported just after it }
+  else if (FArchAdapter.GetEntryStepLimit() >= 1) and (AAddr > 0) and
+     IsHookEntry(AAddr - 1) then
+    Result := 1;
 end;
 
 function TDebuggerEngine.FirstSourceFrame(out AFrame: TStackFrame): Boolean;
 var
   Frames: TStackFrameArray;
-  I: Integer;
+  I: Int;
 begin
   Result := False;
   Frames := GetStackFrames(32);
@@ -1827,8 +1653,8 @@ const
   MAX_DEPTH = 64;
 var
   Regs: TRegisters;
-  ObjPtr, VTable, TI, NamePtr, MsgPtr: QWord;
-  Depth: Integer;
+  ObjPtr, VTable, TI, NamePtr, MsgPtr: UInt64;
+  Depth: Int;
   IsException: Boolean;
   Frame: TStackFrame;
 begin
@@ -1843,13 +1669,8 @@ begin
 
   if not FProcessController.GetRegisters(Regs) then
     Exit;
-  {$IF DEFINED(CPUX86_64)}
-  ObjPtr := Regs.RDI;
-  {$ELSEIF DEFINED(CPUAARCH64)}
-  ObjPtr := Regs.X[0];
-  {$ELSE}
-  ObjPtr := 0;
-  {$IFEND}
+  if not FArchAdapter.GetArgument(Regs, 0, ObjPtr) then
+    ObjPtr := 0;
 
   if (ObjPtr <> 0) and ReadWord(ObjPtr, VTable) and ReadWord(VTable, TI) then
   begin
@@ -1883,8 +1704,9 @@ end;
 procedure TDebuggerEngine.HandleRuntimeErrorBreakpoint;
 var
   Regs: TRegisters;
-  Code: Integer;
-  MsgPtr: QWord;
+  Code: Int;
+  MsgPtr: UInt64;
+  CodeArg: UInt64;
   Frame: TStackFrame;
 begin
   FLastException.IsValid := True;
@@ -1899,13 +1721,10 @@ begin
   MsgPtr := 0;
   if FProcessController.GetRegisters(Regs) then
   begin
-    {$IF DEFINED(CPUX86_64)}
-    Code := LongInt(DWord(Regs.RDI));
-    MsgPtr := Regs.RSI;
-    {$ELSEIF DEFINED(CPUAARCH64)}
-    Code := LongInt(DWord(Regs.X[0]));
-    MsgPtr := Regs.X[1];
-    {$IFEND}
+    if FArchAdapter.GetArgument(Regs, 0, CodeArg) then
+      Code := Int32(UInt32(CodeArg));
+    if not FArchAdapter.GetArgument(Regs, 1, MsgPtr) then
+      MsgPtr := 0;
   end;
   FLastException.ErrorCode := Code;
   FLastException.ClassName := 'Runtime error ' + IntToStr(Code);
@@ -1924,8 +1743,8 @@ end;
 
 function TDebuggerEngine.SetBreakpoint(const Location: String): TBreakpointHandle;
 var
-  Address: QWord;
-  Idx: Integer;
+  Address: UInt64;
+  Idx: Int;
   Entry: TBreakpointEntry;
 begin
   Result := -1;
@@ -2014,7 +1833,7 @@ end;
 
 function TDebuggerEngine.RemoveBreakpoint(Handle: TBreakpointHandle): Boolean;
 var
-  Idx: Integer;
+  Idx: Int;
 begin
   Result := False;
 
@@ -2059,9 +1878,9 @@ end;
 { Conditional breakpoint support }
 
 function TDebuggerEngine.SetBreakpointCondition(Handle: TBreakpointHandle;
-  CondType: TBreakpointConditionType; Count: Integer): Boolean;
+  CondType: TBreakpointConditionType; Count: Int): Boolean;
 var
-  Idx: Integer;
+  Idx: Int;
 begin
   Result := False;
 
@@ -2087,7 +1906,7 @@ end;
 function TDebuggerEngine.SetBreakpointExprCondition(Handle: TBreakpointHandle;
   const Expr: String): Boolean;
 var
-  Idx: Integer;
+  Idx: Int;
   Parser: TExprParser;
   AST: TExprNode;
 begin
@@ -2103,8 +1922,8 @@ begin
   Parser := TExprParser.Create(Expr);
   try
     try
-      AST := Parser.Parse;
-      AST.Free;
+      AST := Parser.Parse();
+      AST.Free();
     except
       on E: EExprParseError do
       begin
@@ -2113,7 +1932,7 @@ begin
       end;
     end;
   finally
-    Parser.Free;
+    Parser.Free();
   end;
 
   FBreakpoints[Idx].ConditionType := bctExpression;
@@ -2126,7 +1945,7 @@ end;
 procedure TDebuggerEngine.SetBreakpointCommands(Handle: TBreakpointHandle;
   const Cmds: array of String);
 var
-  Idx, I: Integer;
+  Idx, I: Int;
 begin
   Idx := FindBreakpointByHandle(Handle);
   if Idx < 0 then
@@ -2147,11 +1966,11 @@ end;
 
 function TDebuggerEngine.GetHitBreakpointCommands: TStringArray;
 var
-  BpAddr: QWord;
-  Idx: Integer;
+  BpAddr: UInt64;
+  Idx: Int;
 begin
   SetLength(Result, 0);
-  BpAddr := FProcessController.GetLastBreakpointAddress;
+  BpAddr := FProcessController.GetLastBreakpointAddress();
   if BpAddr = 0 then
     Exit;
   Idx := FindBreakpointByAddress(BpAddr);
@@ -2161,7 +1980,7 @@ end;
 
 function TDebuggerEngine.EnableBreakpoint(Handle: TBreakpointHandle): Boolean;
 var
-  Idx: Integer;
+  Idx: Int;
 begin
   Result := False;
   Idx := FindBreakpointByHandle(Handle);
@@ -2195,7 +2014,7 @@ end;
 
 function TDebuggerEngine.DisableBreakpoint(Handle: TBreakpointHandle): Boolean;
 var
-  Idx: Integer;
+  Idx: Int;
 begin
   Result := False;
   Idx := FindBreakpointByHandle(Handle);
@@ -2222,7 +2041,7 @@ end;
 
 procedure TDebuggerEngine.SetTemporary(Handle: TBreakpointHandle);
 var
-  Idx: Integer;
+  Idx: Int;
 begin
   Idx := FindBreakpointByHandle(Handle);
   if Idx >= 0 then
@@ -2231,7 +2050,7 @@ end;
 
 function TDebuggerEngine.GetBreakpointList: TStringArray;
 var
-  I: Integer;
+  I: Int;
   S: String;
 begin
   SetLength(Result, 0);
@@ -2278,7 +2097,7 @@ end;
 
 function TDebuggerEngine.AddDisplay(const Expr: String): Boolean;
 var
-  I: Integer;
+  I: Int;
 begin
   { Check if already in list (case-insensitive) }
   for I := 0 to High(FDisplayList) do
@@ -2297,7 +2116,7 @@ end;
 
 procedure TDebuggerEngine.RemoveDisplay(const Expr: String);
 var
-  I, J: Integer;
+  I, J: Int;
 begin
   for I := 0 to High(FDisplayList) do
     if LowerCase(FDisplayList[I]) = LowerCase(Expr) then
@@ -2320,7 +2139,7 @@ end;
 
 function TDebuggerEngine.GetDisplayList: TStringArray;
 var
-  I: Integer;
+  I: Int;
 begin
   SetLength(Result, Length(FDisplayList));
   for I := 0 to High(FDisplayList) do
@@ -2329,7 +2148,7 @@ end;
 
 function TDebuggerEngine.EvaluateDisplayList: TVariableValueArray;
 var
-  I: Integer;
+  I: Int;
   Val: TVariableValue;
 begin
   SetLength(Result, Length(FDisplayList));
@@ -2350,10 +2169,10 @@ end;
 
 function TDebuggerEngine.SetWatch(const VarName: String; WatchType: TWatchpointType): Boolean;
 var
-  RIP, Addr, RBP: QWord;
+  RIP, Addr, RBP: UInt64;
   VarInfo: TVariableInfo;
   TypeInfo: TTypeInfo;
-  Slot: Integer;
+  Slot: Int;
   Entry: TWatchpointEntry;
   WatchSize: Byte;
   CurVal: TVariableValue;
@@ -2366,8 +2185,8 @@ begin
     Exit;
   end;
 
-  RIP := FProcessController.GetLastBreakpointAddress;
-  if RIP = 0 then RIP := FProcessController.GetCurrentAddress;
+  RIP := FProcessController.GetLastBreakpointAddress();
+  if RIP = 0 then RIP := FProcessController.GetCurrentAddress();
 
   if not FDebugInfoReader.FindVariableWithScope(VarName, RIP, VarInfo) then
   begin
@@ -2384,25 +2203,25 @@ begin
   { Compute actual address }
   if VarInfo.LocationExpr = 1 then
   begin
-    RBP := FProcessController.GetLastBreakpointRBP;
-    if RBP = 0 then RBP := FProcessController.GetFrameBasePointer;
-    Addr := RBP + QWord(Int64(VarInfo.LocationData));
+    RBP := FProcessController.GetLastBreakpointRBP();
+    if RBP = 0 then RBP := FProcessController.GetFrameBasePointer();
+    Addr := RBP + UInt64(Int64(VarInfo.LocationData));
   end
   else if VarInfo.LocationExpr = 3 then
   begin
     { RBP-relative indirect: the slot holds the value's address. }
-    RBP := FProcessController.GetLastBreakpointRBP;
-    if RBP = 0 then RBP := FProcessController.GetFrameBasePointer;
+    RBP := FProcessController.GetLastBreakpointRBP();
+    if RBP = 0 then RBP := FProcessController.GetFrameBasePointer();
     if not ReadPointerValue(FProcessController,
-         RBP + QWord(Int64(VarInfo.LocationData)),
-         FDebugInfoReader.GetPointerSize, Addr) then
+         RBP + UInt64(Int64(VarInfo.LocationData)),
+         FDebugInfoReader.GetPointerSize(), Addr) then
       Addr := 0;
   end
   else if VarInfo.LocationExpr = 4 then
   begin
-    RBP := FProcessController.GetTLSBase;
+    RBP := FProcessController.GetTLSBase();
     if RBP <> 0 then
-      Addr := RBP + QWord(Int64(VarInfo.LocationData))
+      Addr := RBP + UInt64(Int64(VarInfo.LocationData))
     else
       Addr := 0;
   end
@@ -2455,13 +2274,13 @@ begin
   SetLength(FWatchpoints, Length(FWatchpoints) + 1);
   FWatchpoints[High(FWatchpoints)] := Entry;
 
-  WriteLn(StdErr, '[INFO] Watchpoint set on ', VarName, ' at $', HexStr(Addr, 16), ' (slot ', Slot, ')');
+  WriteLn(StdErr, '[INFO] Watchpoint set on ', VarName, ' at $', IntToHex(Addr, 16), ' (slot ', Slot, ')');
   Result := True;
 end;
 
 function TDebuggerEngine.RemoveWatch(const VarName: String): Boolean;
 var
-  I: Integer;
+  I: Int;
 begin
   Result := False;
   for I := 0 to High(FWatchpoints) do
@@ -2479,7 +2298,7 @@ end;
 
 function TDebuggerEngine.GetWatchpointList: TStringArray;
 var
-  I, Count: Integer;
+  I, Count: Int;
 begin
   Count := 0;
   for I := 0 to High(FWatchpoints) do
@@ -2492,7 +2311,7 @@ begin
     if FWatchpoints[I].Active then
     begin
       Result[Count] := 'Slot ' + IntToStr(FWatchpoints[I].Slot) + ': ' +
-        FWatchpoints[I].VarName + ' at $' + HexStr(FWatchpoints[I].Address, 16);
+        FWatchpoints[I].VarName + ' at $' + IntToHex(FWatchpoints[I].Address, 16);
       Inc(Count);
     end;
 end;
@@ -2519,7 +2338,7 @@ begin
   Parser := TExprParser.Create(Expr);
   try
     try
-      AST := Parser.Parse;
+      AST := Parser.Parse();
     except
       on E: EExprParseError do
       begin
@@ -2529,7 +2348,7 @@ begin
     end;
 
     try
-      if (AST.Kind = enkIdent) and (Pos('.', Expr) = 0) then
+      if (AST.Kind = enkIdent) and (Pos('.', Expr) < 0) then
       begin
         Result := FTypeSystem.EvaluateVariable(Expr);
         Exit;
@@ -2552,21 +2371,21 @@ begin
           end;
         end;
       finally
-        Evaluator.Free;
+        Evaluator.Free();
       end;
     finally
-      AST.Free;
+      AST.Free();
     end;
   finally
-    Parser.Free;
+    Parser.Free();
   end;
 end;
 
 function TDebuggerEngine.GetLocalVariables: TVariableValueArray;
 var
-  RIP: QWord;
+  RIP: UInt64;
   Locals: TVariableInfoArray;
-  I: Integer;
+  I: Int;
 begin
   SetLength(Result, 0);
 
@@ -2577,9 +2396,9 @@ begin
     RIP := FTypeSystem.OverrideRIP
   else
   begin
-    RIP := FProcessController.GetLastBreakpointAddress;
+    RIP := FProcessController.GetLastBreakpointAddress();
     if RIP = 0 then
-      RIP := FProcessController.GetCurrentAddress;
+      RIP := FProcessController.GetCurrentAddress();
   end;
   if RIP = 0 then
     Exit;
@@ -2605,9 +2424,9 @@ end;
 
 function TDebuggerEngine.GetLocalVariablesWithParents: TVariableValueArray;
 var
-  RIP: QWord;
+  RIP: UInt64;
   Locals: TVariableInfoArray;
-  I: Integer;
+  I: Int;
 begin
   SetLength(Result, 0);
 
@@ -2618,9 +2437,9 @@ begin
     RIP := FTypeSystem.OverrideRIP
   else
   begin
-    RIP := FProcessController.GetLastBreakpointAddress;
+    RIP := FProcessController.GetLastBreakpointAddress();
     if RIP = 0 then
-      RIP := FProcessController.GetCurrentAddress;
+      RIP := FProcessController.GetCurrentAddress();
   end;
   if RIP = 0 then
     Exit;
@@ -2646,7 +2465,7 @@ end;
 function TDebuggerEngine.GetGlobalVariables: TVariableValueArray;
 var
   Names: TStringArray;
-  I: Integer;
+  I: Int;
   Val: TVariableValue;
 begin
   SetLength(Result, 0);
@@ -2654,7 +2473,7 @@ begin
   if FState = dsIdle then
     Exit;
 
-  Names := FDebugInfoReader.GetGlobalVariables;
+  Names := FDebugInfoReader.GetGlobalVariables();
   for I := 0 to High(Names) do
   begin
     try
@@ -2679,21 +2498,21 @@ function TDebuggerEngine.GetInspectLines(const Expr: String): TStringArray;
   end;
 
 var
-  RIP: QWord;
+  RIP: UInt64;
   VarInfo: TVariableInfo;
   SelfVarInfo: TVariableInfo;
   SelfTypeInfo: TTypeInfo;
-  SelfAddr: QWord;
-  InstancePtr: QWord;
+  SelfAddr: UInt64;
+  InstancePtr: UInt64;
   PtrBuf: array[0..7] of Byte;
-  RBP: QWord;
+  RBP: UInt64;
   TypeInfo: TTypeInfo;
   ParentTypeInfo: TTypeInfo;
   ParentTypeID: TTypeID;
   ParentChain: String;
   FieldValue: TVariableValue;
   FieldTypeInfo: TTypeInfo;
-  I, J: Integer;
+  I, J: Int;
   BackingField: String;
   SingleValue: TVariableValue;
   FoundField: Boolean;
@@ -2710,9 +2529,9 @@ begin
     RIP := FTypeSystem.OverrideRIP
   else
   begin
-    RIP := FProcessController.GetLastBreakpointAddress;
+    RIP := FProcessController.GetLastBreakpointAddress();
     if RIP = 0 then
-      RIP := FProcessController.GetCurrentAddress;
+      RIP := FProcessController.GetCurrentAddress();
   end;
 
   { Find the variable }
@@ -2731,17 +2550,17 @@ begin
           RBP := FTypeSystem.OverrideRBP
         else
         begin
-          RBP := FProcessController.GetLastBreakpointRBP;
+          RBP := FProcessController.GetLastBreakpointRBP();
           if RBP = 0 then
-            RBP := FProcessController.GetFrameBasePointer;
+            RBP := FProcessController.GetFrameBasePointer();
         end;
         if RBP <> 0 then
         begin
           SelfAddr := RBP + SelfVarInfo.LocationData;
-          FillChar(PtrBuf, SizeOf(PtrBuf), 0);
-          if FProcessController.ReadMemory(SelfAddr, 8, PtrBuf) then
+          FillByte(PtrBuf, SizeOf(PtrBuf), 0);
+          if FProcessController.ReadMemory(SelfAddr, 8, @PtrBuf) then
           begin
-            InstancePtr := PQWord(@PtrBuf)^;
+            InstancePtr := PUInt64(@PtrBuf)^;
             { Search class fields for a match }
             for I := 0 to High(SelfTypeInfo.ClassInfo^.Fields) do
             begin
@@ -2835,9 +2654,9 @@ begin
           begin
             FieldValue := EvaluateExpression(TypeInfo.Name + '.' + TypeInfo.ClassInfo^.ClassVars[I].Name);
             if FDebugInfoReader.FindType(TypeInfo.ClassInfo^.ClassVars[I].TypeID, FieldTypeInfo) then
-              BackingField := '     [' + FieldTypeInfo.Name + ', class var]'
+              BackingField := '     [' + FieldTypeInfo.Name + ', static var]'
             else
-              BackingField := '     [class var]';
+              BackingField := '     [static var]';
             if FieldValue.IsValid then
               AddLine(TypeInfo.ClassInfo^.ClassVars[I].Name + ' = ' + FieldValue.Value + BackingField)
             else
@@ -2994,18 +2813,18 @@ end;
 function TDebuggerEngine.EvaluateArraySlice(const VarName: String;
                                              LowIndex, HighIndex: Int64): TVariableValueArray;
 var
-  RIP: QWord;
+  RIP: UInt64;
   VarInfo: TVariableInfo;
   TypeInfo: TTypeInfo;
   ElemTypeInfo: TTypeInfo;
-  ElemSize: Cardinal;
+  ElemSize: UInt32;
   LowerBound, UpperBound: Int64;
-  BaseAddr: QWord;
-  RBP: QWord;
+  BaseAddr: UInt64;
+  RBP: UInt64;
   I: Int64;
   ElemInfo: TVariableInfo;
   ElemValue: TVariableValue;
-  DynPtr: QWord;
+  DynPtr: UInt64;
   LenBuf: array[0..7] of Byte;
 begin
   SetLength(Result, 0);
@@ -3015,8 +2834,8 @@ begin
     RIP := FTypeSystem.OverrideRIP
   else
   begin
-    RIP := FProcessController.GetLastBreakpointAddress;
-    if RIP = 0 then RIP := FProcessController.GetCurrentAddress;
+    RIP := FProcessController.GetLastBreakpointAddress();
+    if RIP = 0 then RIP := FProcessController.GetCurrentAddress();
   end;
 
   if not FDebugInfoReader.FindVariableWithScope(VarName, RIP, VarInfo) then
@@ -3069,8 +2888,8 @@ begin
       RBP := FTypeSystem.OverrideRBP
     else
     begin
-      RBP := FProcessController.GetLastBreakpointRBP;
-      if RBP = 0 then RBP := FProcessController.GetFrameBasePointer;
+      RBP := FProcessController.GetLastBreakpointRBP();
+      if RBP = 0 then RBP := FProcessController.GetFrameBasePointer();
     end;
     BaseAddr := RBP + VarInfo.LocationData;
   end
@@ -3081,19 +2900,19 @@ begin
       RBP := FTypeSystem.OverrideRBP
     else
     begin
-      RBP := FProcessController.GetLastBreakpointRBP;
-      if RBP = 0 then RBP := FProcessController.GetFrameBasePointer;
+      RBP := FProcessController.GetLastBreakpointRBP();
+      if RBP = 0 then RBP := FProcessController.GetFrameBasePointer();
     end;
     if not ReadPointerValue(FProcessController,
-         RBP + QWord(Int64(VarInfo.LocationData)),
-         FDebugInfoReader.GetPointerSize, BaseAddr) then
+         RBP + UInt64(Int64(VarInfo.LocationData)),
+         FDebugInfoReader.GetPointerSize(), BaseAddr) then
       BaseAddr := 0;
   end
   else if VarInfo.LocationExpr = 4 then
   begin
-    RBP := FProcessController.GetTLSBase;
+    RBP := FProcessController.GetTLSBase();
     if RBP <> 0 then
-      BaseAddr := RBP + QWord(Int64(VarInfo.LocationData))
+      BaseAddr := RBP + UInt64(Int64(VarInfo.LocationData))
     else
       BaseAddr := 0;
   end
@@ -3106,8 +2925,8 @@ begin
       RBP := FTypeSystem.OverrideRBP
     else
     begin
-      RBP := FProcessController.GetLastBreakpointRBP;
-      if RBP = 0 then RBP := FProcessController.GetFrameBasePointer;
+      RBP := FProcessController.GetLastBreakpointRBP();
+      if RBP = 0 then RBP := FProcessController.GetFrameBasePointer();
     end;
     BaseAddr := RBP + VarInfo.LocationData;
   end
@@ -3120,23 +2939,23 @@ begin
       element base.  The length lives in the companion _high slot (High
       index), NOT in a heap header — so do not subtract from the data ptr. }
     if not ReadPointerValue(FProcessController, BaseAddr,
-         FDebugInfoReader.GetPointerSize, DynPtr) then
+         FDebugInfoReader.GetPointerSize(), DynPtr) then
       DynPtr := 0;
     if DynPtr = 0 then
     begin
       WriteLn(StdErr, '[INFO] Array is nil');
       Exit;
     end;
-    FillChar(LenBuf, SizeOf(LenBuf), 0);
+    FillByte(LenBuf, SizeOf(LenBuf), 0);
     if not FProcessController.ReadMemory(
-         RBP + QWord(Int64(VarInfo.CompanionData)),
-         FDebugInfoReader.GetPointerSize, LenBuf) then
+         RBP + UInt64(Int64(VarInfo.CompanionData)),
+         FDebugInfoReader.GetPointerSize(), @LenBuf) then
     begin
       WriteLn(StdErr, '[ERROR] Failed to read open-array length');
       Exit;
     end;
-    if FDebugInfoReader.GetPointerSize = 4 then
-      UpperBound := PLongInt(@LenBuf)^
+    if FDebugInfoReader.GetPointerSize() = 4 then
+      UpperBound := PInt32(@LenBuf)^
     else
       UpperBound := PInt64(@LenBuf)^;
     LowerBound := 0;
@@ -3148,46 +2967,46 @@ begin
       Dereference it, then take the element count from the Int32 at
       data - 4 (the [refcount][length] header before element 0). }
     if not ReadPointerValue(FProcessController, BaseAddr,
-         FDebugInfoReader.GetPointerSize, DynPtr) then
+         FDebugInfoReader.GetPointerSize(), DynPtr) then
       DynPtr := 0;
     if DynPtr = 0 then
     begin
       WriteLn(StdErr, '[INFO] Array is nil');
       Exit;
     end;
-    FillChar(LenBuf, SizeOf(LenBuf), 0);
-    if FDebugInfoReader.DynArrayLen64 then
+    FillByte(LenBuf, SizeOf(LenBuf), 0);
+    if FDebugInfoReader.DynArrayLen64() then
     begin
       { Int64 length at data - 8 (OPDF_FLAG_LEN64). }
-      if not FProcessController.ReadMemory(DynPtr - 8, 8, LenBuf) then
+      if not FProcessController.ReadMemory(DynPtr - 8, 8, @LenBuf) then
       begin
         WriteLn(StdErr, '[ERROR] Failed to read dynamic array length');
         Exit;
       end;
       UpperBound := PInt64(@LenBuf)^ - 1;
     end
-    else if FDebugInfoReader.DynArrayLen32 then
+    else if FDebugInfoReader.DynArrayLen32() then
     begin
       { [refcount: Int32][length: Int32] header — length at data - 4. }
-      if not FProcessController.ReadMemory(DynPtr - 4, 4, LenBuf) then
+      if not FProcessController.ReadMemory(DynPtr - 4, 4, @LenBuf) then
       begin
         WriteLn(StdErr, '[ERROR] Failed to read dynamic array length');
         Exit;
       end;
-      UpperBound := PLongInt(@LenBuf)^ - 1;
+      UpperBound := PInt32(@LenBuf)^ - 1;
     end
     else
     begin
       { FPC convention — high index as SizeInt at data - PointerSize. }
       if not FProcessController.ReadMemory(
-           DynPtr - FDebugInfoReader.GetPointerSize,
-           FDebugInfoReader.GetPointerSize, LenBuf) then
+           DynPtr - FDebugInfoReader.GetPointerSize(),
+           FDebugInfoReader.GetPointerSize(), @LenBuf) then
       begin
         WriteLn(StdErr, '[ERROR] Failed to read dynamic array length');
         Exit;
       end;
-      if FDebugInfoReader.GetPointerSize = 4 then
-        UpperBound := PLongInt(@LenBuf)^
+      if FDebugInfoReader.GetPointerSize() = 4 then
+        UpperBound := PInt32(@LenBuf)^
       else
         UpperBound := PInt64(@LenBuf)^;
     end;
@@ -3213,7 +3032,7 @@ begin
   begin
     ElemInfo.Name    := VarName + '[' + IntToStr(I) + ']';
     ElemInfo.TypeID  := TypeInfo.ElementTypeID;
-    ElemInfo.Address := BaseAddr + QWord(I - LowerBound) * ElemSize;
+    ElemInfo.Address := BaseAddr + UInt64(I - LowerBound) * ElemSize;
     ElemInfo.LocationExpr := 0;
     ElemInfo.LocationData := 0;
 
@@ -3225,15 +3044,15 @@ end;
 
 function TDebuggerEngine.SetVariable(const VarName, Value: String): Boolean;
 var
-  RIP, Addr: QWord;
+  RIP, Addr: UInt64;
   VarInfo: TVariableInfo;
   TypeInfo: TTypeInfo;
   IntVal: Int64;
   OrdVal: Int64;
   Buffer: array[0..7] of Byte;
-  RBP: QWord;
-  I: Integer;
-  DotPos: Integer;
+  RBP: UInt64;
+  I: Int;
+  DotPos: Int;
   BaseName, FieldPath, ErrorMsg: String;
 begin
   Result := False;
@@ -3245,9 +3064,9 @@ begin
   end;
 
   DotPos := Pos('.', VarName);
-  if DotPos > 0 then
+  if DotPos >= 0 then
   begin
-    BaseName := Copy(VarName, 1, DotPos - 1);
+    BaseName := Copy(VarName, 0, DotPos);
     FieldPath := Copy(VarName, DotPos + 1, Length(VarName));
     if not FTypeSystem.ResolveFieldAddress(BaseName, FieldPath, VarInfo, ErrorMsg) then
     begin
@@ -3261,8 +3080,8 @@ begin
       RIP := FTypeSystem.OverrideRIP
     else
     begin
-      RIP := FProcessController.GetLastBreakpointAddress;
-      if RIP = 0 then RIP := FProcessController.GetCurrentAddress;
+      RIP := FProcessController.GetLastBreakpointAddress();
+      if RIP = 0 then RIP := FProcessController.GetCurrentAddress();
     end;
 
     if not FDebugInfoReader.FindVariableWithScope(VarName, RIP, VarInfo) then
@@ -3285,8 +3104,8 @@ begin
       RBP := FTypeSystem.OverrideRBP
     else
     begin
-      RBP := FProcessController.GetLastBreakpointRBP;
-      if RBP = 0 then RBP := FProcessController.GetFrameBasePointer;
+      RBP := FProcessController.GetLastBreakpointRBP();
+      if RBP = 0 then RBP := FProcessController.GetFrameBasePointer();
     end;
     Addr := RBP + VarInfo.LocationData;
   end
@@ -3297,19 +3116,19 @@ begin
       RBP := FTypeSystem.OverrideRBP
     else
     begin
-      RBP := FProcessController.GetLastBreakpointRBP;
-      if RBP = 0 then RBP := FProcessController.GetFrameBasePointer;
+      RBP := FProcessController.GetLastBreakpointRBP();
+      if RBP = 0 then RBP := FProcessController.GetFrameBasePointer();
     end;
     if not ReadPointerValue(FProcessController,
-         RBP + QWord(Int64(VarInfo.LocationData)),
-         FDebugInfoReader.GetPointerSize, Addr) then
+         RBP + UInt64(Int64(VarInfo.LocationData)),
+         FDebugInfoReader.GetPointerSize(), Addr) then
       Addr := 0;
   end
   else if VarInfo.LocationExpr = 4 then
   begin
-    RBP := FProcessController.GetTLSBase;
+    RBP := FProcessController.GetTLSBase();
     if RBP <> 0 then
-      Addr := RBP + QWord(Int64(VarInfo.LocationData))
+      Addr := RBP + UInt64(Int64(VarInfo.LocationData))
     else
       Addr := 0;
   end
@@ -3322,7 +3141,7 @@ begin
     Exit;
   end;
 
-  FillChar(Buffer, SizeOf(Buffer), 0);
+  FillByte(Buffer, SizeOf(Buffer), 0);
 
   case TypeInfo.Category of
 
@@ -3334,14 +3153,14 @@ begin
       else if (LowerCase(Value) = 'false') or (Value = '0') then
         Buffer[0] := 0
       { Hex literals: $NNNN or 0xNNNN }
-      else if (Length(Value) > 1) and (Value[1] = '$') then
+      else if (Length(Value) > 1) and (Value[0] = Ord('$')) then
       begin
         IntVal := StrToInt64Def(Value, 0);
         Move(IntVal, Buffer[0], Min(TypeInfo.Size, SizeOf(IntVal)));
       end
-      else if (Length(Value) > 2) and (Copy(Value, 1, 2) = '0x') then
+      else if (Length(Value) > 2) and (Copy(Value, 0, 2) = '0x') then
       begin
-        IntVal := StrToInt64Def('$' + Copy(Value, 3, MaxInt), 0);
+        IntVal := StrToInt64Def('$' + Copy(Value, 2, MaxInt), 0);
         Move(IntVal, Buffer[0], Min(TypeInfo.Size, SizeOf(IntVal)));
       end
       { Decimal literals (signed or unsigned) }
@@ -3353,7 +3172,7 @@ begin
         Exit;
       end;
 
-      Result := FProcessController.WriteMemory(Addr, TypeInfo.Size, Buffer);
+      Result := FProcessController.WriteMemory(Addr, TypeInfo.Size, @Buffer);
     end;
 
     tcEnum:
@@ -3375,7 +3194,7 @@ begin
       end;
 
       Move(OrdVal, Buffer[0], Min(TypeInfo.Size, SizeOf(OrdVal)));
-      Result := FProcessController.WriteMemory(Addr, TypeInfo.Size, Buffer);
+      Result := FProcessController.WriteMemory(Addr, TypeInfo.Size, @Buffer);
     end;
 
   else
@@ -3389,7 +3208,7 @@ begin
     WriteLn(StdErr, '[ERROR] Failed to write to address $', IntToHex(Addr, 16));
 end;
 
-function TDebuggerEngine.MakeStackFrame(AIndex: Integer; AAddress: QWord): TStackFrame;
+function TDebuggerEngine.MakeStackFrame(AIndex: Int; AAddress: UInt64): TStackFrame;
 var
   FuncInfo: TFunctionInfo;
   LineInfo: TLineInfo;
@@ -3413,31 +3232,29 @@ begin
   end;
 end;
 
-function TDebuggerEngine.GetCallStack(Limit: Integer = 0): TStringArray;
+function TDebuggerEngine.GetCallStack(Limit: Int = 0): TStringArray;
 var
   Frames: TStackFrameArray;
-  I: Integer;
-  AddrFmt: String;
+  I: Int;
+  Addr: String;
 begin
-  {$IFDEF CPUI386}
-  AddrFmt := '0x%08X';
-  {$ELSE}
-  AddrFmt := '0x%016X';
-  {$ENDIF}
   Frames := GetStackFrames(Limit);
   SetLength(Result, Length(Frames));
   for I := 0 to High(Frames) do
+  begin
+    Addr := '0x' + IntToHex(Frames[I].Address, 2 * FArchAdapter.GetPointerSize());
     if not Frames[I].HasFunction then
-      Result[I] := Format('#%d <unknown> (' + AddrFmt + ')', [I, Frames[I].Address])
+      Result[I] := Format('#%d <unknown> (%s)', [I, Addr])
     else if Frames[I].HasLine then
-      Result[I] := Format('#%d %s at %s:%d (' + AddrFmt + ')',
+      Result[I] := Format('#%d %s at %s:%d (%s)',
         [I, Frames[I].FunctionName, ExtractFileName(Frames[I].FileName),
-         Frames[I].LineNumber, Frames[I].Address])
+         Frames[I].LineNumber, Addr])
     else
-      Result[I] := Format('#%d %s (' + AddrFmt + ')', [I, Frames[I].FunctionName, Frames[I].Address]);
+      Result[I] := Format('#%d %s (%s)', [I, Frames[I].FunctionName, Addr]);
+  end;
 end;
 
-function TDebuggerEngine.GetCurrentLocation(out FileName: String; out LineNumber: Integer): Boolean;
+function TDebuggerEngine.GetCurrentLocation(out FileName: String; out LineNumber: Int): Boolean;
 var
   Frames: TStackFrameArray;
 begin
@@ -3454,23 +3271,19 @@ begin
   Result := True;
 end;
 
-function TDebuggerEngine.GetStackFrames(Limit: Integer = 0): TStackFrameArray;
+function TDebuggerEngine.GetStackFrames(Limit: Int = 0): TStackFrameArray;
 var
   Regs: TRegisters;
-  FramePtr: QWord;
-  StackPtr: QWord;
-  RetAddr: QWord;
-  FrameCount: Integer;
-  FrameBuffer: array[0..15] of QWord;
+  FramePtr: UInt64;
+  StackPtr: UInt64;
+  RetAddr: UInt64;
+  FrameCount: Int;
   UnwindEntry: TUnwindEntry;
-  CFA: QWord;
-  TempVal: QWord;
-  PtrSize: Byte;
-  ReadBuf: array[0..7] of Byte;
+  CFA: UInt64;
+  Step: Int;
 begin
   SetLength(Result, 0);
   FrameCount := 0;
-  PtrSize := FDebugInfoReader.GetPointerSize;
 
   { Get current registers }
   if not FProcessController.GetRegisters(Regs) then
@@ -3479,16 +3292,9 @@ begin
     Exit;
   end;
 
-  {$IF DEFINED(CPUX86_64) or DEFINED(CPUAARCH64)}
-  {$IFDEF CPUX86_64}
-  FramePtr := Regs.RBP;
-  StackPtr := Regs.RSP;
-  RetAddr := Regs.RIP;
-  {$ELSE}
-  FramePtr := Regs.X[29];
+  FramePtr := FArchAdapter.GetFramePointer(Regs);
   StackPtr := Regs.SP;
   RetAddr := Regs.PC;
-  {$ENDIF}
 
   while ((FramePtr <> 0) or (StackPtr <> 0)) and
         ((Limit = 0) or (FrameCount < Limit)) do
@@ -3499,143 +3305,80 @@ begin
 
     { Stopped at the start of a hook (_Raise, _RuntimeError): the frame
       is not built, so the frame pointer is still the caller's and the
-      return address is in the link register (AArch64) or on the stack
-      (x86_64): on top at the entry, under the saved %rbp after the first
-      instruction (an adapter that steps over a breakpoint before it
+      return address is in the link register or on the stack (on top at
+      the entry, under the saved frame pointer after the first
+      instruction, for an adapter that steps over a breakpoint before it
       reports the stop).  Take the caller from there, keep the frame
       pointer, and walk on as usual.  (No bare Continue in this class: it
-      names TDebuggerEngine.Continue, which resumes the program.) }
-    if (FrameCount = 1) and (HookEntryStep(RetAddr) >= 0) then
+      names TDebuggerEngine.Resume, which resumes the program.) }
+    Step := -1;
+    if FrameCount = 1 then
+      Step := HookEntryStep(RetAddr);
+    if Step >= 0 then
     begin
-      {$IFDEF CPUX86_64}
-      StackPtr := StackPtr + QWord(8 * HookEntryStep(RetAddr));
-      if not ReadWord(StackPtr, RetAddr) then
+      if not FArchAdapter.GetCallerAtEntry(Regs, Step, StackPtr, RetAddr) then
         Break;
-      StackPtr := StackPtr + 8;
-      {$ELSE}
-      RetAddr := Regs.X[30];
-      {$ENDIF}
     end
     { Try unwind info first, fall back to frame-pointer walking }
     else if FDebugInfoReader.FindUnwindEntry(RetAddr, UnwindEntry) then
     begin
       if UnwindEntry.CFARegister = 1 then
-        CFA := StackPtr + QWord(Int64(UnwindEntry.CFAOffset))
+        CFA := StackPtr + UInt64(Int64(UnwindEntry.CFAOffset))
       else
-        CFA := FramePtr + QWord(Int64(UnwindEntry.CFAOffset));
-
-      FillChar(ReadBuf, SizeOf(ReadBuf), 0);
-      if not FProcessController.ReadMemory(
-           CFA + QWord(Int64(UnwindEntry.RetAddrOffset)), PtrSize, ReadBuf) then
+        CFA := FramePtr + UInt64(Int64(UnwindEntry.CFAOffset));
+      if not ReadWord(CFA + UInt64(Int64(UnwindEntry.RetAddrOffset)), RetAddr) then
         Break;
-      RetAddr := PQWord(@ReadBuf)^;
-
-      FillChar(ReadBuf, SizeOf(ReadBuf), 0);
-      if not FProcessController.ReadMemory(
-           CFA + QWord(Int64(UnwindEntry.SavedBPOffset)), PtrSize, ReadBuf) then
+      if not ReadWord(CFA + UInt64(Int64(UnwindEntry.SavedBPOffset)), FramePtr) then
         Break;
-      FramePtr := PQWord(@ReadBuf)^;
-
       StackPtr := CFA;
     end
     else
     begin
-      { Classic frame-pointer walking: [RBP] = old RBP, [RBP+8] = return
-        address — on AArch64 the frame record is the same shape:
-        [X29] = caller's X29, [X29+8] = saved LR }
+      { Frame-pointer walking.  The frame record is the same shape on every
+        CPU pdr knows: [FP] the caller's frame pointer, [FP + word] the
+        return address }
       if FramePtr = 0 then
         Break;
-      if not FProcessController.ReadMemory(FramePtr, 16, FrameBuffer) then
+      if not ReadWord(FramePtr + FArchAdapter.GetPointerSize(), RetAddr) then
         Break;
-      FramePtr := FrameBuffer[0];
-      RetAddr := FrameBuffer[1];
+      if not ReadWord(FramePtr, FramePtr) then
+        Break;
       StackPtr := 0;
     end;
   end;
-  {$IFEND}
-
-  {$IFDEF CPUI386}
-  FramePtr := Regs.EBP;
-  StackPtr := Regs.ESP;
-  RetAddr := Regs.EIP;
-
-  while ((FramePtr <> 0) or (StackPtr <> 0)) and
-        ((Limit = 0) or (FrameCount < Limit)) do
-  begin
-    SetLength(Result, FrameCount + 1);
-    Result[FrameCount] := MakeStackFrame(FrameCount, RetAddr);
-    Inc(FrameCount);
-
-    if FDebugInfoReader.FindUnwindEntry(RetAddr, UnwindEntry) then
-    begin
-      if UnwindEntry.CFARegister = 1 then
-        CFA := StackPtr + QWord(Int64(UnwindEntry.CFAOffset))
-      else
-        CFA := FramePtr + QWord(Int64(UnwindEntry.CFAOffset));
-
-      FillChar(ReadBuf, SizeOf(ReadBuf), 0);
-      if not FProcessController.ReadMemory(
-           CFA + QWord(Int64(UnwindEntry.RetAddrOffset)), PtrSize, ReadBuf) then
-        Break;
-      RetAddr := Cardinal(PDWord(@ReadBuf)^);
-
-      FillChar(ReadBuf, SizeOf(ReadBuf), 0);
-      if not FProcessController.ReadMemory(
-           CFA + QWord(Int64(UnwindEntry.SavedBPOffset)), PtrSize, ReadBuf) then
-        Break;
-      FramePtr := Cardinal(PDWord(@ReadBuf)^);
-
-      StackPtr := CFA;
-    end
-    else
-    begin
-      if FramePtr = 0 then
-        Break;
-      if not FProcessController.ReadMemory(FramePtr, 8, FrameBuffer) then
-        Break;
-      FramePtr := Cardinal(FrameBuffer[0]);
-      RetAddr := Cardinal(FrameBuffer[1]);
-      StackPtr := 0;
-    end;
-  end;
-  {$ENDIF}
 end;
 
 { Source listing }
 
 function TDebuggerEngine.LoadSourceFile(const FileName: String): TStringList;
 var
-  Idx: Integer;
   Lines: TStringList;
 begin
-  Idx := FSourceCache.IndexOf(FileName);
-  if Idx >= 0 then
-  begin
-    Result := TStringList(FSourceCache.Objects[Idx]);
-    Exit;
-  end;
+  Lines := nil;
+  if FSourceCache.TryGetValue(FileName, Lines) then
+    Exit(Lines);
 
-  Lines := TStringList.Create;
+  Lines := TStringList.Create();
   try
     Lines.LoadFromFile(FileName);
   except
     on E: Exception do
     begin
-      Lines.Free;
+      Lines.Free();
       Result := nil;
       Exit;
     end;
   end;
-  FSourceCache.AddObject(FileName, Lines);
+  FSourceCache.Add(FileName, Lines);
   Result := Lines;
 end;
 
-function TDebuggerEngine.GetSourceLines(const FileName: String; Line: Integer;
-  Before: Integer = 5; After: Integer = 10): TStringArray;
+function TDebuggerEngine.GetSourceLines(const FileName: String; Line: Int;
+  Before: Int = 5; After: Int = 10): TStringArray;
 var
   Lines: TStringList;
-  StartLine, EndLine, I: Integer;
-  LineNum: Integer;
+  StartLine, EndLine, I: Int;
+  LineNum: Int;
   Marker: String;
 begin
   SetLength(Result, 0);
@@ -3682,9 +3425,8 @@ end;
 procedure TDebuggerEngine.BuildFrameCache;
 var
   Regs: TRegisters;
-  FramePtr, RetAddr: QWord;
-  FrameBuffer: array[0..15] of QWord;
-  Count: Integer;
+  FramePtr, RetAddr: UInt64;
+  Count: Int;
 begin
   if FFrameCacheValid then
     Exit;
@@ -3696,13 +3438,12 @@ begin
   if not FProcessController.GetRegisters(Regs) then
     Exit;
 
-  {$IF DEFINED(CPUX86_64) or DEFINED(CPUAARCH64)}
-  FramePtr := FProcessController.GetLastBreakpointRBP;
+  FramePtr := FProcessController.GetLastBreakpointRBP();
   if FramePtr = 0 then
-    FramePtr := {$IFDEF CPUX86_64}Regs.RBP{$ELSE}Regs.X[29]{$ENDIF};
-  RetAddr := FProcessController.GetLastBreakpointAddress;
+    FramePtr := FArchAdapter.GetFramePointer(Regs);
+  RetAddr := FProcessController.GetLastBreakpointAddress();
   if RetAddr = 0 then
-    RetAddr := {$IFDEF CPUX86_64}Regs.RIP{$ELSE}Regs.PC{$ENDIF};
+    RetAddr := Regs.PC;
 
   while (FramePtr <> 0) and (Count < 256) do
   begin
@@ -3712,35 +3453,11 @@ begin
     FFrameRIPs[Count] := RetAddr;
     Inc(Count);
 
-    if not FProcessController.ReadMemory(FramePtr, 16, FrameBuffer) then
+    if not ReadWord(FramePtr + FArchAdapter.GetPointerSize(), RetAddr) then
       Break;
-    FramePtr := FrameBuffer[0];
-    RetAddr := FrameBuffer[1];
-  end;
-  {$IFEND}
-
-  {$IFDEF CPUI386}
-  FramePtr := FProcessController.GetLastBreakpointRBP;
-  if FramePtr = 0 then
-    FramePtr := Regs.EBP;
-  RetAddr := FProcessController.GetLastBreakpointAddress;
-  if RetAddr = 0 then
-    RetAddr := Regs.EIP;
-
-  while (FramePtr <> 0) and (Count < 256) do
-  begin
-    SetLength(FFrameRBPs, Count + 1);
-    SetLength(FFrameRIPs, Count + 1);
-    FFrameRBPs[Count] := FramePtr;
-    FFrameRIPs[Count] := RetAddr;
-    Inc(Count);
-
-    if not FProcessController.ReadMemory(FramePtr, 8, FrameBuffer) then
+    if not ReadWord(FramePtr, FramePtr) then
       Break;
-    FramePtr := Cardinal(FrameBuffer[0]);
-    RetAddr := Cardinal(FrameBuffer[1]);
   end;
-  {$ENDIF}
 
   FFrameCacheValid := True;
 end;
@@ -3783,7 +3500,7 @@ begin
   end;
 end;
 
-function TDebuggerEngine.SelectFrame(Index: Integer): Boolean;
+function TDebuggerEngine.SelectFrame(Index: Int): Boolean;
 var
   FuncInfo: TFunctionInfo;
   LineInfo: TLineInfo;
@@ -3796,7 +3513,7 @@ begin
     Exit;
   end;
 
-  BuildFrameCache;
+  BuildFrameCache();
 
   if (Index < 0) or (Index >= Length(FFrameRBPs)) then
   begin
@@ -3805,7 +3522,7 @@ begin
   end;
 
   FSelectedFrameIndex := Index;
-  ApplyFrameOverrides;
+  ApplyFrameOverrides();
 
   if FDebugInfoReader.FindFunctionByAddress(FFrameRIPs[Index], FuncInfo) then
   begin
@@ -3823,7 +3540,7 @@ end;
 
 function TDebuggerEngine.FrameUp: Boolean;
 begin
-  BuildFrameCache;
+  BuildFrameCache();
   if FSelectedFrameIndex + 1 >= Length(FFrameRBPs) then
   begin
     WriteLn(StdErr, '[ERROR] Already at outermost frame');
@@ -3844,7 +3561,7 @@ begin
   Result := SelectFrame(FSelectedFrameIndex - 1);
 end;
 
-function TDebuggerEngine.GetSelectedFrameRIP: QWord;
+function TDebuggerEngine.GetSelectedFrameRIP: UInt64;
 var
   Regs: TRegisters;
 begin
@@ -3853,9 +3570,9 @@ begin
     Result := FTypeSystem.OverrideRIP;
     Exit;
   end;
-  Result := FProcessController.GetLastBreakpointAddress;
+  Result := FProcessController.GetLastBreakpointAddress();
   if Result = 0 then
-    Result := FProcessController.GetCurrentAddress;
+    Result := FProcessController.GetCurrentAddress();
 end;
 
 { State query }

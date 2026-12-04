@@ -11,8 +11,6 @@
 }
 unit pdr_expr_eval;
 
-{$mode objfpc}{$H+}
-
 interface
 
 uses
@@ -31,10 +29,10 @@ type
   TExprValue = record
     Kind: TExprValueKind;
     IntVal: Int64;
-    FloatVal: Double;
+    FloatVal: Float64;
     StrVal: String;
     BoolVal: Boolean;
-    PtrVal: QWord;
+    PtrVal: UInt64;
     TypeName: String;
     DisplayName: String;
   end;
@@ -58,7 +56,7 @@ type
     function EvalUnary(Node: TExprNode): TExprValue;
     function VarValueToExprValue(const VV: TVariableValue): TExprValue;
     function CoerceToInt(const V: TExprValue): Int64;
-    function CoerceToFloat(const V: TExprValue): Double;
+    function CoerceToFloat(const V: TExprValue): Float64;
     function CoerceToBool(const V: TExprValue): Boolean;
     function BuildDotPath(Node: TExprNode): String;
   public
@@ -75,7 +73,7 @@ implementation
 constructor TExprEvaluator.Create(ATypeSystem: TTypeSystem;
   ADebugInfoReader: IDebugInfoReader; AArraySliceFunc: TArraySliceFunc);
 begin
-  inherited Create;
+  inherited Create();
   FTypeSystem := ATypeSystem;
   FDebugInfoReader := ADebugInfoReader;
   FArraySliceFunc := AArraySliceFunc;
@@ -104,8 +102,7 @@ function TExprEvaluator.VarValueToExprValue(const VV: TVariableValue): TExprValu
 var
   S: String;
   IVal: Int64;
-  FVal: Double;
-  Code: Integer;
+  FVal: Float64;
 begin
   Result.Kind := evkStr;
   Result.IntVal := 0;
@@ -139,10 +136,9 @@ begin
   end;
 
   { Pointer: $XXXXXXXX or 0xXXXXXXXX }
-  if (Length(S) > 1) and (S[1] = '$') then
+  if (Length(S) > 1) and (S[0] = Ord('$')) then
   begin
-    Val(S, Result.PtrVal, Code);
-    if Code = 0 then
+    if TryStrToUInt64(S, Result.PtrVal) then
     begin
       Result.Kind := evkPointer;
       Exit;
@@ -150,17 +146,17 @@ begin
   end;
 
   { Quoted string: 'xxx' }
-  if (Length(S) >= 2) and (S[1] = '''') and (S[Length(S)] = '''') then
+  if (Length(S) >= 2) and (S[0] = Ord('''')) and
+     (S[Length(S) - 1] = Ord('''')) then
   begin
     Result.Kind := evkStr;
-    Result.StrVal := Copy(S, 2, Length(S) - 2);
+    Result.StrVal := Copy(S, 1, Length(S) - 2);
     Exit;
   end;
 
   { Enum: try to keep as integer for comparisons }
   { First try integer parse }
-  Val(S, IVal, Code);
-  if Code = 0 then
+  if TryStrToInt64(S, IVal) then
   begin
     Result.Kind := evkInt;
     Result.IntVal := IVal;
@@ -168,8 +164,7 @@ begin
   end;
 
   { Try float parse }
-  Val(S, FVal, Code);
-  if Code = 0 then
+  if TryStrToFloat(S, FVal) then
   begin
     Result.Kind := evkFloat;
     Result.FloatVal := FVal;
@@ -194,7 +189,7 @@ begin
   end;
 end;
 
-function TExprEvaluator.CoerceToFloat(const V: TExprValue): Double;
+function TExprEvaluator.CoerceToFloat(const V: TExprValue): Float64;
 begin
   case V.Kind of
     evkInt:     Result := V.IntVal;
@@ -360,7 +355,7 @@ begin
     if ArgVal.Kind = evkStr then
     begin
       if Length(ArgVal.StrVal) = 1 then
-        Result.IntVal := Ord(ArgVal.StrVal[1])
+        Result.IntVal := ArgVal.StrVal[0]
       else
         raise EExprEvalError.Create('Ord() requires a single character');
     end
@@ -520,7 +515,7 @@ begin
   else if (CastName = 'pointer') then
   begin
     Result.Kind := evkPointer;
-    Result.PtrVal := QWord(CoerceToInt(ArgVal));
+    Result.PtrVal := UInt64(CoerceToInt(ArgVal));
     Result.TypeName := 'Pointer';
   end
   else

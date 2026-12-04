@@ -52,7 +52,7 @@ type
 
   TThreadPortArray = array of Cardinal;
 
-  TMacOSMachAdapter = class(TInterfacedObject, IProcessController)
+  TMacOSMachAdapter = class(TObject, IProcessController)
   private
     FPID: Integer;
     FAttached: Boolean;
@@ -109,10 +109,12 @@ type
     function Launch(const BinaryPath: String): Boolean;
     function Attach(PID: Integer): Boolean;
     function Detach: Boolean;
-    function Continue: Boolean;
+    function Resume: Boolean;
     function Step: Boolean;
     function ReadMemory(Address: QWord; Size: Cardinal; out Buffer): Boolean;
     function WriteMemory(Address: QWord; Size: Cardinal; const Buffer): Boolean;
+    function GetCpuArch(): TCpuArch;
+    function KillProcess(): Boolean;
     function GetRegisters(out Regs: TRegisters): Boolean;
     function SetRegisters(const Regs: TRegisters): Boolean;
     function SetBreakpoint(Address: QWord): Boolean;
@@ -693,7 +695,7 @@ begin
   Result := True;
 end;
 
-function TMacOSMachAdapter.Continue: Boolean;
+function TMacOSMachAdapter.Resume: Boolean;
 var
   Status: cInt;
   WaitResult: TPid;
@@ -765,8 +767,8 @@ begin
 
           if GetRegisters(Regs) then
           begin
-            FLastBreakpointAddr := Regs.RIP;
-            FLastBreakpointRBP := Regs.RBP;
+            FLastBreakpointAddr := Regs.PC;
+            FLastBreakpointRBP := Regs.R[X86_RBP];
           end;
 
           if gVerbose then
@@ -883,12 +885,12 @@ begin
         if GetRegisters(Regs) then
         begin
           {$IFDEF CPUX86_64}
-          FLastBreakpointAddr := Regs.RIP;
-          FLastBreakpointRBP := Regs.RBP;
+          FLastBreakpointAddr := Regs.PC;
+          FLastBreakpointRBP := Regs.R[X86_RBP];
           {$ENDIF}
           {$IFDEF CPUI386}
-          FLastBreakpointAddr := Regs.EIP;
-          FLastBreakpointRBP := Regs.EBP;
+          FLastBreakpointAddr := Regs.PC;
+          FLastBreakpointRBP := Regs.R[I386_EBP];
           {$ENDIF}
         end;
         Result := True;
@@ -999,6 +1001,7 @@ begin
   Result := True;
 end;
 
+
 function TMacOSMachAdapter.GetRegisters(out Regs: TRegisters): Boolean;
 var
   KR: kern_return_t;
@@ -1036,37 +1039,37 @@ begin
   end;
 
   {$IFDEF CPUX86_64}
-  Regs.RAX := State.rax;
-  Regs.RBX := State.rbx;
-  Regs.RCX := State.rcx;
-  Regs.RDX := State.rdx;
-  Regs.RSI := State.rsi;
-  Regs.RDI := State.rdi;
-  Regs.RBP := State.rbp;
-  Regs.RSP := State.rsp;
-  Regs.R8 := State.r8;
-  Regs.R9 := State.r9;
-  Regs.R10 := State.r10;
-  Regs.R11 := State.r11;
-  Regs.R12 := State.r12;
-  Regs.R13 := State.r13;
-  Regs.R14 := State.r14;
-  Regs.R15 := State.r15;
-  Regs.RIP := State.rip;
-  Regs.RFLAGS := State.rflags;
+  Regs.R[X86_RAX] := State.rax;
+  Regs.R[X86_RBX] := State.rbx;
+  Regs.R[X86_RCX] := State.rcx;
+  Regs.R[X86_RDX] := State.rdx;
+  Regs.R[X86_RSI] := State.rsi;
+  Regs.R[X86_RDI] := State.rdi;
+  Regs.R[X86_RBP] := State.rbp;
+  Regs.SP := State.rsp;
+  Regs.R[X86_R8] := State.r8;
+  Regs.R[X86_R9] := State.r9;
+  Regs.R[X86_R10] := State.r10;
+  Regs.R[X86_R11] := State.r11;
+  Regs.R[X86_R12] := State.r12;
+  Regs.R[X86_R13] := State.r13;
+  Regs.R[X86_R14] := State.r14;
+  Regs.R[X86_R15] := State.r15;
+  Regs.PC := State.rip;
+  Regs.Flags := State.rflags;
   {$ENDIF}
 
   {$IFDEF CPUI386}
-  Regs.EAX := State.eax;
-  Regs.EBX := State.ebx;
-  Regs.ECX := State.ecx;
-  Regs.EDX := State.edx;
-  Regs.ESI := State.esi;
-  Regs.EDI := State.edi;
-  Regs.EBP := State.ebp;
-  Regs.ESP := State.esp;
-  Regs.EIP := State.eip;
-  Regs.EFLAGS := State.eflags;
+  Regs.R[I386_EAX] := State.eax;
+  Regs.R[I386_EBX] := State.ebx;
+  Regs.R[I386_ECX] := State.ecx;
+  Regs.R[I386_EDX] := State.edx;
+  Regs.R[I386_ESI] := State.esi;
+  Regs.R[I386_EDI] := State.edi;
+  Regs.R[I386_EBP] := State.ebp;
+  Regs.SP := State.esp;
+  Regs.PC := State.eip;
+  Regs.Flags := State.eflags;
   {$ENDIF}
 
   Result := True;
@@ -1103,40 +1106,40 @@ begin
   {$ENDIF}
 
   {$IFDEF CPUX86_64}
-  State.rax := Regs.RAX;
-  State.rbx := Regs.RBX;
-  State.rcx := Regs.RCX;
-  State.rdx := Regs.RDX;
-  State.rsi := Regs.RSI;
-  State.rdi := Regs.RDI;
-  State.rbp := Regs.RBP;
-  State.rsp := Regs.RSP;
-  State.r8 := Regs.R8;
-  State.r9 := Regs.R9;
-  State.r10 := Regs.R10;
-  State.r11 := Regs.R11;
-  State.r12 := Regs.R12;
-  State.r13 := Regs.R13;
-  State.r14 := Regs.R14;
-  State.r15 := Regs.R15;
-  State.rip := Regs.RIP;
-  State.rflags := Regs.RFLAGS;
+  State.rax := Regs.R[X86_RAX];
+  State.rbx := Regs.R[X86_RBX];
+  State.rcx := Regs.R[X86_RCX];
+  State.rdx := Regs.R[X86_RDX];
+  State.rsi := Regs.R[X86_RSI];
+  State.rdi := Regs.R[X86_RDI];
+  State.rbp := Regs.R[X86_RBP];
+  State.rsp := Regs.SP;
+  State.r8 := Regs.R[X86_R8];
+  State.r9 := Regs.R[X86_R9];
+  State.r10 := Regs.R[X86_R10];
+  State.r11 := Regs.R[X86_R11];
+  State.r12 := Regs.R[X86_R12];
+  State.r13 := Regs.R[X86_R13];
+  State.r14 := Regs.R[X86_R14];
+  State.r15 := Regs.R[X86_R15];
+  State.rip := Regs.PC;
+  State.rflags := Regs.Flags;
 
   Count := x86_THREAD_STATE64_COUNT;
   KR := thread_set_state(FThreadPort, x86_THREAD_STATE64, @State, Count);
   {$ENDIF}
 
   {$IFDEF CPUI386}
-  State.eax := Regs.EAX;
-  State.ebx := Regs.EBX;
-  State.ecx := Regs.ECX;
-  State.edx := Regs.EDX;
-  State.esi := Regs.ESI;
-  State.edi := Regs.EDI;
-  State.ebp := Regs.EBP;
-  State.esp := Regs.ESP;
-  State.eip := Regs.EIP;
-  State.eflags := Regs.EFLAGS;
+  State.eax := Regs.R[I386_EAX];
+  State.ebx := Regs.R[I386_EBX];
+  State.ecx := Regs.R[I386_ECX];
+  State.edx := Regs.R[I386_EDX];
+  State.esi := Regs.R[I386_ESI];
+  State.edi := Regs.R[I386_EDI];
+  State.ebp := Regs.R[I386_EBP];
+  State.esp := Regs.SP;
+  State.eip := Regs.PC;
+  State.eflags := Regs.Flags;
 
   Count := x86_THREAD_STATE32_COUNT;
   KR := thread_set_state(FThreadPort, x86_THREAD_STATE32, @State, Count);
@@ -1170,18 +1173,18 @@ begin
   end;
 
   {$IFDEF CPUX86_64}
-  BreakpointAddr := Regs.RIP - 1;
+  BreakpointAddr := Regs.PC - 1;
   {$ENDIF}
   {$IFDEF CPUI386}
-  BreakpointAddr := Regs.EIP - 1;
+  BreakpointAddr := Regs.PC - 1;
   {$ENDIF}
 
   FLastBreakpointAddr := BreakpointAddr;
   {$IFDEF CPUX86_64}
-  FLastBreakpointRBP := Regs.RBP;
+  FLastBreakpointRBP := Regs.R[X86_RBP];
   {$ENDIF}
   {$IFDEF CPUI386}
-  FLastBreakpointRBP := Regs.EBP;
+  FLastBreakpointRBP := Regs.R[I386_EBP];
   {$ENDIF}
 
   Idx := FindBreakpoint(BreakpointAddr);
@@ -1196,10 +1199,10 @@ begin
 
   { Back up instruction pointer }
   {$IFDEF CPUX86_64}
-  Regs.RIP := BreakpointAddr;
+  Regs.PC := BreakpointAddr;
   {$ENDIF}
   {$IFDEF CPUI386}
-  Regs.EIP := BreakpointAddr;
+  Regs.PC := BreakpointAddr;
   {$ENDIF}
 
   if not SetRegisters(Regs) then
@@ -1360,10 +1363,10 @@ begin
   if not FAttached then Exit;
   if not GetRegisters(Regs) then Exit;
   {$IFDEF CPUX86_64}
-  Result := Regs.RIP;
+  Result := Regs.PC;
   {$ENDIF}
   {$IFDEF CPUI386}
-  Result := Regs.EIP;
+  Result := Regs.PC;
   {$ENDIF}
 end;
 
@@ -1375,10 +1378,10 @@ begin
   if not FAttached then Exit;
   if not GetRegisters(Regs) then Exit;
   {$IFDEF CPUX86_64}
-  Result := Regs.RBP;
+  Result := Regs.R[X86_RBP];
   {$ENDIF}
   {$IFDEF CPUI386}
-  Result := Regs.EBP;
+  Result := Regs.R[I386_EBP];
   {$ENDIF}
 end;
 
@@ -1635,7 +1638,7 @@ begin
     Exit;
   end;
 
-  SentinelAddr := SavedRegs.RIP;
+  SentinelAddr := SavedRegs.PC;
 
   if not ReadMemory(SentinelAddr, 1, OrigByte) then
   begin
@@ -1650,7 +1653,7 @@ begin
     Exit;
   end;
 
-  NewRSP := (SavedRegs.RSP - 128 - 8) and QWord($FFFFFFFFFFFFFFF0);
+  NewRSP := (SavedRegs.SP - 128 - 8) and QWord($FFFFFFFFFFFFFFF0);
 
   ResultBufAddr := 0;
   if ManagedReturn then
@@ -1676,11 +1679,11 @@ begin
 
   { macOS x86_64 uses System V ABI: RDI = first param (Self) }
   NewRegs := SavedRegs;
-  NewRegs.RIP := MethodAddr;
-  NewRegs.RSP := NewRSP;
-  NewRegs.RDI := SelfPtr;
+  NewRegs.PC := MethodAddr;
+  NewRegs.SP := NewRSP;
+  NewRegs.R[X86_RDI] := SelfPtr;
   if ManagedReturn then
-    NewRegs.RSI := ResultBufAddr;
+    NewRegs.R[X86_RSI] := ResultBufAddr;
 
   if not SetRegisters(NewRegs) then
   begin
@@ -1721,11 +1724,11 @@ begin
 
     if not GetRegisters(RetRegs) then
       Break;
-    StoppedAddr := RetRegs.RIP - 1;
+    StoppedAddr := RetRegs.PC - 1;
 
     if StoppedAddr = SentinelAddr then
     begin
-      RetValue := RetRegs.RAX;
+      RetValue := RetRegs.R[X86_RAX];
       if ManagedReturn then
         RetValue := ResultBufAddr;
       Result := True;
@@ -1738,7 +1741,7 @@ begin
       if gVerbose then
         WriteLn(StdErr, '[DEBUG] InjectCall: hit user breakpoint at $',
                 IntToHex(StoppedAddr, 16), ' — stepping past');
-      RetRegs.RIP := StoppedAddr;
+      RetRegs.PC := StoppedAddr;
       SetRegisters(RetRegs);
       WriteMemory(StoppedAddr, 1, FBreakpoints[BpIdx].OriginalByte);
       ptrace(PT_STEP, FPID, Pointer(1), 0);
@@ -2364,11 +2367,11 @@ begin
     begin
       FillChar(State, SizeOf(State), 0);
       Count := ARM_THREAD_STATE64_COUNT;
-      { A thread that has just ended has no state.  (System.Continue: inside
+      { A thread that has just ended has no state.  (System.Resume: inside
         this class a bare Continue calls the Continue method, which resumed
         the program from in here and reported two stops as one.) }
       if thread_get_state(Threads[I], ARM_THREAD_STATE64, @State, Count) <> KERN_SUCCESS then
-        System.Continue;
+        System.Resume;
       FillChar(ExcState, SizeOf(ExcState), 0);
       Count := ARM_EXCEPTION_STATE64_COUNT;
       thread_get_state(Threads[I], ARM_EXCEPTION_STATE64, @ExcState, Count);
@@ -2701,7 +2704,7 @@ begin
   if GetRegisters(Regs) then
   begin
     FLastBreakpointAddr := Regs.PC;
-    FLastBreakpointRBP := Regs.X[29];
+    FLastBreakpointRBP := Regs.R[29];
   end;
 end;
 
@@ -2909,7 +2912,7 @@ begin
   Result := HandleBreakpointHit;
 end;
 
-function TMacOSMachAdapter.Continue: Boolean;
+function TMacOSMachAdapter.Resume: Boolean;
 var
   Status: cInt;
   Sig: Integer;
@@ -3181,12 +3184,12 @@ begin
   end;
 
   for I := 0 to 28 do
-    Regs.X[I] := State.x[I];
-  Regs.X[29] := State.fp;
-  Regs.X[30] := State.lr;
+    Regs.R[I] := State.x[I];
+  Regs.R[29] := State.fp;
+  Regs.R[30] := State.lr;
   Regs.SP := State.sp;
   Regs.PC := State.pc;
-  Regs.PSTATE := State.cpsr;
+  Regs.Flags := State.cpsr;
   Result := True;
 end;
 
@@ -3211,12 +3214,12 @@ begin
   thread_get_state(FThreadPort, ARM_THREAD_STATE64, @State, Count);
 
   for I := 0 to 28 do
-    State.x[I] := Regs.X[I];
-  State.fp := Regs.X[29];
-  State.lr := Regs.X[30];
+    State.x[I] := Regs.R[I];
+  State.fp := Regs.R[29];
+  State.lr := Regs.R[30];
   State.sp := Regs.SP;
   State.pc := Regs.PC;
-  State.cpsr := Cardinal(Regs.PSTATE);
+  State.cpsr := Cardinal(Regs.Flags);
 
   KR := thread_set_state(FThreadPort, ARM_THREAD_STATE64, @State,
                          ARM_THREAD_STATE64_COUNT);
@@ -3247,7 +3250,7 @@ begin
 
   { BRK leaves PC on the BRK itself — nothing to rewind }
   FLastBreakpointAddr := Regs.PC;
-  FLastBreakpointRBP := Regs.X[29];
+  FLastBreakpointRBP := Regs.R[29];
 
   Idx := FindBreakpoint(Regs.PC);
   if (Idx < 0) or not FBreakpoints[Idx].Active then
@@ -3401,7 +3404,7 @@ begin
   Result := 0;
   if not FAttached then Exit;
   if GetRegisters(Regs) then
-    Result := Regs.X[29];
+    Result := Regs.R[29];
 end;
 
 function TMacOSMachAdapter.GetLastBreakpointAddress: QWord;
@@ -3659,10 +3662,10 @@ begin
   NewRegs := SavedRegs;
   NewRegs.PC := MethodAddr;
   NewRegs.SP := NewSP;
-  NewRegs.X[30] := SentinelAddr;
-  NewRegs.X[0] := SelfPtr;
+  NewRegs.R[30] := SentinelAddr;
+  NewRegs.R[0] := SelfPtr;
   if ManagedReturn then
-    NewRegs.X[1] := ResultBufAddr;
+    NewRegs.R[1] := ResultBufAddr;
 
   if not SetRegisters(NewRegs) then
   begin
@@ -3713,7 +3716,7 @@ begin
 
     if RetRegs.PC = SentinelAddr then
     begin
-      RetValue := RetRegs.X[0];
+      RetValue := RetRegs.R[0];
       if ManagedReturn then
         RetValue := ResultBufAddr;
       Result := True;
@@ -3902,7 +3905,7 @@ begin
   Result := False;
 end;
 
-function TMacOSMachAdapter.Continue: Boolean;
+function TMacOSMachAdapter.Resume: Boolean;
 begin
   Result := False;
 end;
@@ -4009,6 +4012,36 @@ begin
 end;
 
 {$IFEND} { CPU }
+
+{ The debuggee runs natively, so its instruction set is the one this adapter
+  is built for }
+function TMacOSMachAdapter.GetCpuArch(): TCpuArch;
+begin
+  {$IFDEF CPUX86_64}
+  Result := caX86_64;
+  {$ENDIF}
+  {$IFDEF CPUI386}
+  Result := caI386;
+  {$ENDIF}
+  {$IFDEF CPUAARCH64}
+  Result := caAArch64;
+  {$ENDIF}
+  {$IFDEF CPUARM}
+  Result := caARM;
+  {$ENDIF}
+end;
+
+{ End the debuggee and reap it.  A tracee stopped under ptrace does not act on
+  SIGKILL until it is continued, so the wait would block: PT_KILL ends it. }
+function TMacOSMachAdapter.KillProcess(): Boolean;
+begin
+  Result := FPID > 0;
+  if not Result then
+    Exit;
+  ptrace(PT_KILL, FPID, nil, 0);
+  FpKill(FPID, SIGKILL);
+  FpWaitPid(FPID, nil, 0);
+end;
 
 {$ENDIF} { DARWIN }
 

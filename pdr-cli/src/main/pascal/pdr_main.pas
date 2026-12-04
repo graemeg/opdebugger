@@ -12,35 +12,9 @@ program pdr_main;
 {$mode objfpc}{$H+}
 
 uses
-  {$IFDEF UNIX}
-  cthreads,
-  {$ENDIF}
   Classes, SysUtils,
   opdf_types, pdr_ports, pdr_engine, pdr_typesys, pdr_symbols,
-  {$IF DEFINED(FREEBSD)}
-  pdr_freebsd_ptrace,
-  {$ELSEIF DEFINED(DARWIN)}
-  pdr_macos_mach,
-  {$ELSE}
-  pdr_linux_ptrace,
-  {$IFEND}
-  pdr_arch_adapters, pdr_opdf_adapter;
-
-type
-  { Platform process-controller selection.  All adapters expose the same
-    surface (IProcessController plus a RedirectChildIO property), so the
-    construction code below stays platform-agnostic via this alias. }
-  {$IF DEFINED(FREEBSD)}
-  TPlatformPtraceAdapter = TFreeBSDPtraceAdapter;
-  {$ELSEIF DEFINED(DARWIN)}
-  TPlatformPtraceAdapter = TMacOSMachAdapter;
-  {$ELSE}
-  TPlatformPtraceAdapter = TLinuxPtraceAdapter;
-  {$IFEND}
-
-{$IFDEF UNIX}
-function c_isatty(fd: LongInt): LongInt; cdecl; external 'c' name 'isatty';
-{$ENDIF}
+  pdr_platform, pdr_arch_adapters, pdr_opdf_adapter;
 
 const
   PDR_VERSION = {$I version.inc};
@@ -203,7 +177,7 @@ begin
   if Exc.SourceFile <> '' then
     WriteLn('  raised at ', Exc.SourceFile, ':', Exc.SourceLine)
   else if Exc.RaiseAddr <> 0 then
-    WriteLn('  raised at $', HexStr(Exc.RaiseAddr, 16));
+    WriteLn('  raised at $', IntToHex(Exc.RaiseAddr, 16));
 end;
 
 procedure TCLIDebugger.RunBreakpointCommands;
@@ -413,6 +387,7 @@ var
   SliceVarName: String;
   SliceLow, SliceHigh: Int64;
   Regs: TRegisters;
+  RegLines: TStringArray;
   LineInfo: TLineInfo;
   LineEntries: TLineInfoArray;
   CurrentAddr: QWord;
@@ -491,7 +466,7 @@ begin
 
     'continue', 'c':
       begin
-        FEngine.Continue;
+        FEngine.Resume;
         PrintExceptionInfo;
         PrintDisplayList;
         RunBreakpointCommands;
@@ -526,7 +501,7 @@ begin
           if BpHandle >= 0 then
           begin
             FEngine.SetTemporary(BpHandle);
-            FEngine.Continue;
+            FEngine.Resume;
             PrintExceptionInfo;
             PrintDisplayList;
             RunBreakpointCommands;
@@ -550,7 +525,7 @@ begin
                 if BpHandle >= 0 then
                 begin
                   FEngine.SetTemporary(BpHandle);
-                  FEngine.Continue;
+                  FEngine.Resume;
                   PrintExceptionInfo;
                   PrintDisplayList;
                   RunBreakpointCommands;
@@ -853,32 +828,9 @@ begin
           begin
             if FProcessController.GetRegisters(Regs) then
             begin
-              {$IFDEF CPUX86_64}
-              WriteLn('  RAX = 0x', IntToHex(Regs.RAX, 16), '    RBX = 0x', IntToHex(Regs.RBX, 16));
-              WriteLn('  RCX = 0x', IntToHex(Regs.RCX, 16), '    RDX = 0x', IntToHex(Regs.RDX, 16));
-              WriteLn('  RSI = 0x', IntToHex(Regs.RSI, 16), '    RDI = 0x', IntToHex(Regs.RDI, 16));
-              WriteLn('  RBP = 0x', IntToHex(Regs.RBP, 16), '    RSP = 0x', IntToHex(Regs.RSP, 16));
-              WriteLn('  R8  = 0x', IntToHex(Regs.R8, 16),  '    R9  = 0x', IntToHex(Regs.R9, 16));
-              WriteLn('  R10 = 0x', IntToHex(Regs.R10, 16), '    R11 = 0x', IntToHex(Regs.R11, 16));
-              WriteLn('  R12 = 0x', IntToHex(Regs.R12, 16), '    R13 = 0x', IntToHex(Regs.R13, 16));
-              WriteLn('  R14 = 0x', IntToHex(Regs.R14, 16), '    R15 = 0x', IntToHex(Regs.R15, 16));
-              WriteLn('  RIP = 0x', IntToHex(Regs.RIP, 16), '    RFLAGS = 0x', IntToHex(Regs.RFLAGS, 16));
-              {$ENDIF}
-              {$IFDEF CPUI386}
-              WriteLn('  EAX = 0x', IntToHex(Regs.EAX, 8), '    EBX = 0x', IntToHex(Regs.EBX, 8));
-              WriteLn('  ECX = 0x', IntToHex(Regs.ECX, 8), '    EDX = 0x', IntToHex(Regs.EDX, 8));
-              WriteLn('  ESI = 0x', IntToHex(Regs.ESI, 8), '    EDI = 0x', IntToHex(Regs.EDI, 8));
-              WriteLn('  EBP = 0x', IntToHex(Regs.EBP, 8), '    ESP = 0x', IntToHex(Regs.ESP, 8));
-              WriteLn('  EIP = 0x', IntToHex(Regs.EIP, 8), '    EFLAGS = 0x', IntToHex(Regs.EFLAGS, 8));
-              {$ENDIF}
-              {$IFDEF CPUAARCH64}
-              for I := 0 to 14 do
-                WriteLn(Format('  X%-2d = 0x%.16x    X%-2d = 0x%.16x',
-                  [I, Regs.X[I], I + 15, Regs.X[I + 15]]));
-              WriteLn('  FP  = 0x', IntToHex(Regs.X[29], 16), '    LR  = 0x', IntToHex(Regs.X[30], 16));
-              WriteLn('  SP  = 0x', IntToHex(Regs.SP, 16), '    PC  = 0x', IntToHex(Regs.PC, 16));
-              WriteLn('  CPSR = 0x', IntToHex(Regs.PSTATE, 8));
-              {$ENDIF}
+              RegLines := FArchAdapter.FormatRegisters(Regs);
+              for I := 0 to High(RegLines) do
+                WriteLn(RegLines[I]);
             end
             else
               WriteLn(StdErr, '[ERROR] Failed to read registers');
@@ -1142,35 +1094,10 @@ begin
   for I := 0 to High(Args) do
     FCommandLineArgs[I] := Args[I];
 
-  // Create platform-specific adapters
-  FProcessController := TPlatformPtraceAdapter.Create;
-  {$IFDEF UNIX}
-  if c_isatty(0) = 0 then
-    (FProcessController as TPlatformPtraceAdapter).RedirectChildIO := True;
-  {$ENDIF}
+  // Create the OS adapter, and the architecture adapter for the CPU it reports
+  FProcessController := CreatePlatformController(not StdInIsTerminal());
   FDebugInfoReader := TOPDFReaderAdapter.Create;
-
-  // Create architecture adapter with process controller
-  {$IFDEF CPUX86_64}
-  if gVerbose then
-    WriteLn(StdErr, '[INFO] Detected architecture: x86_64');
-  FArchAdapter := TArchX86_64Adapter.Create(FProcessController);
-  {$ENDIF}
-  {$IFDEF CPUI386}
-  if gVerbose then
-    WriteLn(StdErr, '[INFO] Detected architecture: i386');
-  FArchAdapter := TArchX86Adapter.Create(FProcessController);
-  {$ENDIF}
-  {$IFDEF CPUAARCH64}
-  if gVerbose then
-    WriteLn(StdErr, '[INFO] Detected architecture: AArch64');
-  FArchAdapter := TArchAArch64Adapter.Create(FProcessController);
-  {$ENDIF}
-  {$IFDEF CPUARM}
-  if gVerbose then
-    WriteLn(StdErr, '[INFO] Detected architecture: ARM');
-  FArchAdapter := TArchARMAdapter.Create(FProcessController);
-  {$ENDIF}
+  FArchAdapter := CreateArchAdapter(FProcessController.GetCpuArch(), FProcessController);
 
   // Create debugger engine
   FEngine := TDebuggerEngine.Create(FProcessController, FDebugInfoReader, FArchAdapter);
