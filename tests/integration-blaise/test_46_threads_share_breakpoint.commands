@@ -1,0 +1,19 @@
+run
+break test_46_threads_share_breakpoint.pas:24
+break test_46_threads_share_breakpoint.pas:43
+continue
+print Step
+continue
+print Step
+continue
+print Step
+continue
+print Step
+continue
+print Step
+continue
+print Step
+continue
+print Total
+continue
+quit

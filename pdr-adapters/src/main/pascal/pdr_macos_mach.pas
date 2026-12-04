@@ -95,6 +95,9 @@ type
     function RawStep(out Status: cInt; Isolate: Boolean): Boolean;
     function StepOverBreakpointAtPC(out Stepped: Boolean; out Status: cInt): Boolean;
     function HandleTrap: Boolean;
+    procedure BalanceTaskSuspend;
+    function TaskSuspendCount: Integer;
+    function DrainReporters(SignalToDeliver: cInt): Boolean;
     function ReadDebugState(Thread: Cardinal; out State): Boolean;      // arm_debug_state64_t
     function WriteDebugState(Thread: Cardinal; const State): Boolean;   // arm_debug_state64_t
     function ApplyWatchpoints(Armed: Boolean): Boolean;
@@ -1992,6 +1995,11 @@ function thread_set_state(target_act: mach_port_t; flavor: Integer;
   new_stateCnt: mach_msg_type_number_t): kern_return_t; cdecl; external 'c';
 function thread_suspend(target_act: mach_port_t): kern_return_t; cdecl; external 'c';
 function thread_resume(target_act: mach_port_t): kern_return_t; cdecl; external 'c';
+function task_info(target_task: mach_port_t; flavor: Integer; info: Pointer;
+  var count: mach_msg_type_number_t): kern_return_t; cdecl; external 'c';
+function task_resume(target_task: mach_port_t): kern_return_t; cdecl; external 'c';
+function thread_info(target_act: mach_port_t; flavor: Integer; info: Pointer;
+  var count: mach_msg_type_number_t): kern_return_t; cdecl; external 'c';
 function mach_port_deallocate(task: mach_port_t;
   name: mach_port_t): kern_return_t; cdecl; external 'c';
 
@@ -2192,6 +2200,135 @@ begin
   Result := (EC = ESR_EC_WATCHPOINT_LOWER) or (EC = ESR_EC_WATCHPOINT_SAME);
 end;
 
+{ Two threads that trap at the same moment both report the stop (XNU
+  issignal): each suspends the task once and sleeps until the debugger
+  resumes it, but wait4 shows one stop and PT_CONTINUE undoes one
+  suspension, so the task would stay suspended for good, and pdr would wait
+  in wait4 forever.  Worse, each sleeper takes the signal to deliver from
+  the process when it wakes: one that wakes after another thread has
+  stopped again takes that stop's SIGTRAP, and the program dies of it.
+
+  So when the task is suspended more than once, drain the sleepers before
+  any user code runs: Mach-suspend every thread, take back the extra task
+  suspensions, resume with ptrace (each sleeper wakes and parks at its
+  thread suspension before running a user instruction), wait until no
+  sleeper is still waiting, then lift the thread suspensions.  No hit is
+  lost: a sleeper's PC is still on its BRK (AArch64 does not advance past
+  it), so it traps again when it runs.  The process is not stopped for
+  ptrace once drained, so a step after a drain uses the thread's
+  single-step bit, never PT_STEP. }
+const
+  MACH_TASK_BASIC_INFO = 20;
+  MACH_TASK_BASIC_INFO_COUNT = 12;     // natural_t units; suspend_count is the last
+  THREAD_BASIC_INFO = 3;
+  THREAD_BASIC_INFO_COUNT = 10;        // natural_t units; run_state is the sixth
+  TH_STATE_WAITING = 3;
+  DrainPause: TTimeSpec = (tv_sec: 0; tv_nsec: 1000000);
+
+function TMacOSMachAdapter.TaskSuspendCount: Integer;
+var
+  Info: array[0..15] of Integer;
+  Count: mach_msg_type_number_t;
+begin
+  Result := 1;
+  if FTaskPort = 0 then
+    Exit;
+  FillChar(Info, SizeOf(Info), 0);
+  Count := MACH_TASK_BASIC_INFO_COUNT;
+  if task_info(FTaskPort, MACH_TASK_BASIC_INFO, @Info[0], Count) = KERN_SUCCESS then
+    Result := Info[11];
+end;
+
+{ Before a detach no thread is held: just take back the extra suspensions. }
+procedure TMacOSMachAdapter.BalanceTaskSuspend;
+var
+  Extra: Integer;
+begin
+  Extra := TaskSuspendCount - 1;
+  while Extra > 0 do
+  begin
+    if task_resume(FTaskPort) <> KERN_SUCCESS then
+      Break;
+    Dec(Extra);
+  end;
+end;
+
+{ Resume a stop that more than one thread reported, as above.  False when
+  only one did: the caller resumes with ptrace as usual.  Threads the
+  caller Mach-suspended stay suspended. }
+function TMacOSMachAdapter.DrainReporters(SignalToDeliver: cInt): Boolean;
+var
+  Threads, Sleepers: TThreadPortArray;
+  I, Extra, Tries: Integer;
+  ExcState: arm_exception_state64_t;
+  Info: array[0..15] of Integer;
+  Count: mach_msg_type_number_t;
+  Waiting: Boolean;
+begin
+  Result := False;
+  Extra := TaskSuspendCount - 1;
+  if Extra <= 0 then
+    Exit;
+  if not GetThreadList(Threads) then
+    Exit;
+  try
+    if gVerbose then
+      WriteLn(StdErr, '[DEBUG] ', Extra + 1, ' threads reported this stop: draining them');
+
+    { The sleepers: threads whose last exception was a BRK }
+    Sleepers := nil;
+    for I := 0 to High(Threads) do
+    begin
+      FillChar(ExcState, SizeOf(ExcState), 0);
+      Count := ARM_EXCEPTION_STATE64_COUNT;
+      if (thread_get_state(Threads[I], ARM_EXCEPTION_STATE64, @ExcState, Count) = KERN_SUCCESS) and
+         ((ExcState.esr shr 26) = ESR_EC_BRK) then
+      begin
+        SetLength(Sleepers, Length(Sleepers) + 1);
+        Sleepers[High(Sleepers)] := Threads[I];
+      end;
+    end;
+
+    for I := 0 to High(Threads) do
+      thread_suspend(Threads[I]);
+    while Extra > 0 do
+    begin
+      if task_resume(FTaskPort) <> KERN_SUCCESS then
+        Break;
+      Dec(Extra);
+    end;
+    if ptrace(PT_CONTINUE, FPID, Pointer(1), SignalToDeliver) <> 0 then
+      WriteLn(StdErr, '[ERROR] Failed to continue process: ', SysErrorMessage(fpgeterrno));
+
+    { Wait, up to about a second, until no sleeper still waits }
+    Tries := 0;
+    repeat
+      Waiting := False;
+      for I := 0 to High(Sleepers) do
+      begin
+        FillChar(Info, SizeOf(Info), 0);
+        Count := THREAD_BASIC_INFO_COUNT;
+        if (thread_info(Sleepers[I], THREAD_BASIC_INFO, @Info[0], Count) = KERN_SUCCESS) and
+           (Info[5] = TH_STATE_WAITING) then
+          Waiting := True;
+      end;
+      if Waiting then
+      begin
+        FpNanoSleep(@DrainPause, nil);
+        Inc(Tries);
+      end;
+    until not Waiting or (Tries > 1000);
+    if Waiting then
+      WriteLn(StdErr, '[WARN] A thread that reported a stop did not resume');
+
+    for I := 0 to High(Threads) do
+      thread_resume(Threads[I]);
+    Result := True;
+  finally
+    ReleaseThreadList(Threads, 0);
+  end;
+end;
+
 { After a stop, make current the thread that caused it.  For a SIGTRAP, in
   order of preference: the main thread if a watchpoint is armed and its
   last exception was a watchpoint (watchpoints live on the main thread
@@ -2227,8 +2364,11 @@ begin
     begin
       FillChar(State, SizeOf(State), 0);
       Count := ARM_THREAD_STATE64_COUNT;
+      { A thread that has just ended has no state.  (System.Continue: inside
+        this class a bare Continue calls the Continue method, which resumed
+        the program from in here and reported two stops as one.) }
       if thread_get_state(Threads[I], ARM_THREAD_STATE64, @State, Count) <> KERN_SUCCESS then
-        Continue;
+        System.Continue;
       FillChar(ExcState, SizeOf(ExcState), 0);
       Count := ARM_EXCEPTION_STATE64_COUNT;
       thread_get_state(Threads[I], ARM_EXCEPTION_STATE64, @ExcState, Count);
@@ -2495,6 +2635,8 @@ begin
     SetLength(FBreakpoints, 0);
   end;
 
+  BalanceTaskSuspend;
+
   if ptrace(PT_DETACH, FPID, Pointer(1), 0) <> 0 then
   begin
     WriteLn(StdErr, '[ERROR] Failed to detach from process: ', SysErrorMessage(fpgeterrno));
@@ -2588,7 +2730,9 @@ begin
   Status := 0;
   StepBitSet := False;
   SignalToDeliver := 0;
-  OnMain := FThreadPort = FMainThreadPort;
+  { After a drain the process is not stopped for ptrace: step with the
+    single-step bit, as for any other thread }
+  OnMain := (FThreadPort = FMainThreadPort) and (TaskSuspendCount <= 1);
   Threads := nil;
   Suspended := nil;
 
@@ -2632,7 +2776,8 @@ begin
           Exit;
         end;
       end
-      else if ptrace(PT_CONTINUE, FPID, Pointer(1), SignalToDeliver) <> 0 then
+      else if not DrainReporters(SignalToDeliver) and
+              (ptrace(PT_CONTINUE, FPID, Pointer(1), SignalToDeliver) <> 0) then
       begin
         WriteLn(StdErr, '[ERROR] Failed to single step: ', SysErrorMessage(fpgeterrno));
         Exit;
@@ -2823,7 +2968,8 @@ begin
   while True do
   begin
     { PT_CONTINUE with addr=1 resumes at the current PC }
-    if ptrace(PT_CONTINUE, FPID, Pointer(1), SignalToDeliver) <> 0 then
+    if not DrainReporters(SignalToDeliver) and
+       (ptrace(PT_CONTINUE, FPID, Pointer(1), SignalToDeliver) <> 0) then
     begin
       WriteLn(StdErr, '[ERROR] Failed to continue process: ', SysErrorMessage(fpgeterrno));
       Exit;
@@ -3532,7 +3678,8 @@ begin
 
   Iterations := 0;
   repeat
-    if ptrace(PT_CONTINUE, FPID, Pointer(1), 0) <> 0 then
+    if not DrainReporters(0) and
+       (ptrace(PT_CONTINUE, FPID, Pointer(1), 0) <> 0) then
     begin
       WriteLn(StdErr, '[ERROR] InjectCall: failed to continue');
       Break;

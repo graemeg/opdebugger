@@ -617,8 +617,11 @@ Status (2026-12-04)::
   reported on the next continue.
 * The thread list stays inside the adapters: there is no `info threads` or
   `thread N` yet, and the current thread is the one that stopped.
-* Open: on macOS two threads that trap at the same moment can hang pdr
-  (two worker threads running through one breakpoint).
+* On macOS two threads can trap at the same moment: both report the stop
+  and each suspends the task, though wait4 shows one stop.
+  `pdr_macos_mach.pas` drains the extra reporters before resuming
+  (`DrainReporters`), and each re-traps on its breakpoint when it runs, so
+  no hit is lost (integration-blaise test_46).
 
 Implementation approach::
 * Linux: `PTRACE_SETOPTIONS` with `PTRACE_O_TRACECLONE` to track new threads
