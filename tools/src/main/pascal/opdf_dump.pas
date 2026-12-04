@@ -18,17 +18,15 @@ program opdf_dump;
     opdf_dump -t <type> <binary>    Filter by record type name
 }
 
-{$mode objfpc}{$H+}
-
 uses
-  Classes, SysUtils, Math, opdf_types, pdr_binary;
+  SysUtils, Math, Streams, opdf_types, opdf_streams, pdr_binary;
 
 const
-  OPDF_DUMP_VERSION = {$I version.inc};
+  OPDF_DUMP_VERSION = {$EMBEDSTR '../../../target/version.inc'};
   MAX_REC_TYPE = 25;
 
 type
-  TRecordCounts = array[0..MAX_REC_TYPE] of Cardinal;
+  TRecordCounts = array[0..MAX_REC_TYPE] of UInt32;
 
 var
   { CLI options }
@@ -39,20 +37,20 @@ var
 
   { Global statistics }
   GlobalCounts: TRecordCounts;
-  UnitCount: Integer = 0;
-  TotalRecords: Cardinal = 0;
-  UniqueTypeIDs: Cardinal = 0;
-  TotalTypeRecords: Cardinal = 0;
+  UnitCount: Int32 = 0;
+  TotalRecords: UInt32 = 0;
+  UniqueTypeIDs: UInt32 = 0;
+  TotalTypeRecords: UInt32 = 0;
 
 
 { ---- Helpers ---- }
 
-function ReadString(Stream: TStream; Len: Word): String;
+function ReadString(Stream: TMemoryInputStream; Len: UInt16): String;
 begin
   if Len = 0 then
     Exit('');
   SetLength(Result, Len);
-  Stream.Read(Result[1], Len);
+  Stream.Read(Pointer(Result), Len);
 end;
 
 function FormatSize(Bytes: Int64): String;
@@ -65,7 +63,7 @@ begin
     Result := Format('%d bytes', [Bytes]);
 end;
 
-function RecTypeNameToOrd(const Name: String): Integer;
+function RecTypeNameToOrd(const Name: String): Int32;
 var
   LName: String;
 begin
@@ -122,133 +120,133 @@ begin
   end;
 end;
 
-procedure DumpPrimitive(Stream: TStream);
+procedure DumpPrimitive(Stream: TMemoryInputStream);
 var
   Def: TDefPrimitive;
   Name: String;
 begin
-  Stream.Read(Def, SizeOf(Def));
+  Stream.Read(@Def, SizeOf(Def));
   Name := ReadString(Stream, Def.NameLen);
   WriteLn(Format('    TypeID=%d Size=%d Signed=%d SubKind=%s Name="%s"',
     [Def.TypeID, Def.SizeInBytes, Def.IsSigned, SubKindToString(Def.SubKind), Name]));
 end;
 
-procedure DumpGlobalVar(Stream: TStream);
+procedure DumpGlobalVar(Stream: TMemoryInputStream);
 var
   Def: TDefGlobalVar;
   Name: String;
 begin
-  Stream.Read(Def, SizeOf(Def));
+  Stream.Read(@Def, SizeOf(Def));
   Name := ReadString(Stream, Def.NameLen);
   WriteLn(Format('    TypeID=%d Address=0x%x Name="%s"',
     [Def.TypeID, Def.Address, Name]));
 end;
 
-procedure DumpShortString(Stream: TStream);
+procedure DumpShortString(Stream: TMemoryInputStream);
 var
   Def: TDefShortString;
   Name: String;
 begin
-  Stream.Read(Def, SizeOf(Def));
+  Stream.Read(@Def, SizeOf(Def));
   Name := ReadString(Stream, Def.NameLen);
   WriteLn(Format('    TypeID=%d MaxLen=%d Name="%s"',
     [Def.TypeID, Def.MaxLength, Name]));
 end;
 
-procedure DumpAnsiString(Stream: TStream);
+procedure DumpAnsiString(Stream: TMemoryInputStream);
 var
   Def: TDefAnsiString;
   Name: String;
 begin
-  Stream.Read(Def, SizeOf(Def));
+  Stream.Read(@Def, SizeOf(Def));
   Name := ReadString(Stream, Def.NameLen);
   WriteLn(Format('    TypeID=%d Name="%s" Hdr(len=%d ref=%d cp=%d es=%d)',
     [Def.TypeID, Name, Def.LengthOffset, Def.RefCountOffset,
      Def.CodePageOffset, Def.ElementSizeOffset]));
 end;
 
-procedure DumpUnicodeString(Stream: TStream);
+procedure DumpUnicodeString(Stream: TMemoryInputStream);
 var
   Def: TDefUnicodeString;
   Name: String;
 begin
-  Stream.Read(Def, SizeOf(Def));
+  Stream.Read(@Def, SizeOf(Def));
   Name := ReadString(Stream, Def.NameLen);
   WriteLn(Format('    TypeID=%d Name="%s" Hdr(len=%d ref=%d cp=%d es=%d)',
     [Def.TypeID, Name, Def.LengthOffset, Def.RefCountOffset,
      Def.CodePageOffset, Def.ElementSizeOffset]));
 end;
 
-procedure DumpPointer(Stream: TStream);
+procedure DumpPointer(Stream: TMemoryInputStream);
 var
   Def: TDefPointer;
   Name: String;
 begin
-  Stream.Read(Def, SizeOf(Def));
+  Stream.Read(@Def, SizeOf(Def));
   Name := ReadString(Stream, Def.NameLen);
   WriteLn(Format('    TypeID=%d TargetTypeID=%d Name="%s"',
     [Def.TypeID, Def.TargetTypeID, Name]));
 end;
 
-procedure DumpArray(Stream: TStream);
+procedure DumpArray(Stream: TMemoryInputStream);
 var
   Def: TDefArray;
   Name: String;
 begin
-  Stream.Read(Def, SizeOf(Def));
+  Stream.Read(@Def, SizeOf(Def));
   Name := ReadString(Stream, Def.NameLen);
   WriteLn(Format('    TypeID=%d ElemTypeID=%d Dims=%d Dynamic=%d Name="%s"',
     [Def.TypeID, Def.ElementTypeID, Def.Dimensions, Def.IsDynamic, Name]));
 end;
 
-procedure DumpRecord(Stream: TStream);
+procedure DumpRecord(Stream: TMemoryInputStream);
 var
   Def: TDefRecord;
   Name: String;
   Field: TFieldDescriptor;
   FieldName: String;
-  I: Integer;
+  I: Int32;
 begin
-  Stream.Read(Def, SizeOf(Def));
+  Stream.Read(@Def, SizeOf(Def));
   Name := ReadString(Stream, Def.NameLen);
   WriteLn(Format('    TypeID=%d Fields=%d Size=%d Name="%s"',
     [Def.TypeID, Def.FieldCount, Def.TotalSize, Name]));
   for I := 0 to Def.FieldCount - 1 do
   begin
-    Stream.Read(Field, SizeOf(Field));
+    Stream.Read(@Field, SizeOf(Field));
     FieldName := ReadString(Stream, Field.NameLen);
     WriteLn(Format('      [%d] TypeID=%d Offset=%d Name="%s"',
       [I, Field.FieldTypeID, Field.Offset, FieldName]));
   end;
 end;
 
-procedure DumpClass(Stream: TStream);
+procedure DumpClass(Stream: TMemoryInputStream);
 var
   Def: TDefClass;
   Name: String;
   Field: TFieldDescriptor;
   FieldName: String;
-  I: Integer;
+  I: Int32;
 begin
-  Stream.Read(Def, SizeOf(Def));
+  Stream.Read(@Def, SizeOf(Def));
   Name := ReadString(Stream, Def.NameLen);
   WriteLn(Format('    TypeID=%d ParentTypeID=%d VMT=0x%x InstSize=%d Fields=%d Name="%s"',
     [Def.TypeID, Def.ParentTypeID, Def.VMTAddress, Def.InstanceSize, Def.FieldCount, Name]));
   for I := 0 to Def.FieldCount - 1 do
   begin
-    Stream.Read(Field, SizeOf(Field));
+    Stream.Read(@Field, SizeOf(Field));
     FieldName := ReadString(Stream, Field.NameLen);
     WriteLn(Format('      [%d] TypeID=%d Offset=%d Name="%s"',
       [I, Field.FieldTypeID, Field.Offset, FieldName]));
   end;
 end;
 
-procedure DumpProperty(Stream: TStream);
+procedure DumpProperty(Stream: TMemoryInputStream);
 var
   Def: TDefProperty;
   Name, ReadMeth, WriteMeth: String;
 begin
-  Stream.Read(Def, SizeOf(Def));
+  Stream.Read(@Def, SizeOf(Def));
   ReadMeth := ReadString(Stream, Def.ReadMethodNameLen);
   WriteMeth := ReadString(Stream, Def.WriteMethodNameLen);
   Name := ReadString(Stream, Def.NameLen);
@@ -260,20 +258,20 @@ begin
     WriteLn(Format('      WriteMethod="%s"', [WriteMeth]));
 end;
 
-procedure DumpLocalVar(Stream: TStream);
+procedure DumpLocalVar(Stream: TMemoryInputStream);
 var
   Def: TDefLocalVar;
-  LocData: LongInt;
-  Companion: LongInt;
+  LocData: Int32;
+  Companion: Int32;
   Name: String;
 begin
-  Stream.Read(Def, SizeOf(Def));
-  Stream.Read(LocData, 4);
+  Stream.Read(@Def, SizeOf(Def));
+  Stream.Read(@LocData, 4);
   { LocationExpr=5 (open-array): a trailing LongInt holds the companion
     '_high' slot RBP offset.  Read it so the stream stays aligned. }
   if Def.LocationExpr = 5 then
   begin
-    Stream.Read(Companion, 4);
+    Stream.Read(@Companion, 4);
     Name := ReadString(Stream, Def.NameLen);
     WriteLn(Format('    TypeID=%d ScopeID=0x%x LocExpr=%d DeclIdx=%d LocData=%d Companion=%d Name="%s"',
       [Def.TypeID, Def.ScopeID, Def.LocationExpr, Def.DeclIndex, LocData, Companion, Name]));
@@ -286,41 +284,41 @@ begin
   end;
 end;
 
-procedure DumpParameter(Stream: TStream);
+procedure DumpParameter(Stream: TMemoryInputStream);
 var
   Def: TDefParameter;
   Name: String;
 begin
-  Stream.Read(Def, SizeOf(Def));
+  Stream.Read(@Def, SizeOf(Def));
   Name := ReadString(Stream, Def.NameLen);
   WriteLn(Format('    TypeID=%d Var=%d Const=%d Out=%d Name="%s"',
     [Def.TypeID, Def.IsVar, Def.IsConst, Def.IsOut, Name]));
 end;
 
-procedure DumpLineInfo(Stream: TStream; const FilterFile: String);
+procedure DumpLineInfo(Stream: TMemoryInputStream; const FilterFile: String);
 var
   Def: TDefLineInfo;
   FileName: String;
 begin
-  Stream.Read(Def, SizeOf(Def));
+  Stream.Read(@Def, SizeOf(Def));
   FileName := ReadString(Stream, Def.FileNameLen);
-  if (FilterFile = '') or (Pos(LowerCase(FilterFile), LowerCase(FileName)) > 0) then
+  if (FilterFile = '') or (Pos(LowerCase(FilterFile), LowerCase(FileName)) >= 0) then
     WriteLn(Format('    Addr=0x%x Line=%d Col=%d File="%s"',
       [Def.Address, Def.LineNumber, Def.ColumnNumber, FileName]));
 end;
 
-procedure DumpFunctionScope(Stream: TStream; RecEnd: Int64);
+procedure DumpFunctionScope(Stream: TMemoryInputStream; RecEnd: Int64);
 var
   Def: TDefFunctionScope;
   Name: String;
-  Parent: Cardinal;
+  Parent: UInt32;
 begin
-  Stream.Read(Def, SizeOf(Def));
+  Stream.Read(@Def, SizeOf(Def));
   Name := ReadString(Stream, Def.NameLen);
   { OPDF_FLAG_SCOPE_PARENT: a ParentScopeID follows the name }
-  if Stream.Position + SizeOf(Cardinal) <= RecEnd then
+  if Stream.Position() + SizeOf(UInt32) <= RecEnd then
   begin
-    Stream.Read(Parent, SizeOf(Parent));
+    Stream.Read(@Parent, SizeOf(Parent));
     WriteLn(Format('    ScopeID=0x%x LowPC=0x%x HighPC=0x%x DeclIdx=%d Parent=0x%x Name="%s"',
       [Def.ScopeID, Def.LowPC, Def.HighPC, Def.DeclIndex, Parent, Name]));
   end
@@ -329,69 +327,69 @@ begin
       [Def.ScopeID, Def.LowPC, Def.HighPC, Def.DeclIndex, Name]));
 end;
 
-procedure DumpInterface(Stream: TStream);
+procedure DumpInterface(Stream: TMemoryInputStream);
 var
   Def: TDefInterface;
   Name: String;
   Meth: TInterfaceMethodDescriptor;
   MethName: String;
-  I: Integer;
+  I: Int32;
 begin
-  Stream.Read(Def, SizeOf(Def));
+  Stream.Read(@Def, SizeOf(Def));
   Name := ReadString(Stream, Def.NameLen);
   WriteLn(Format('    TypeID=%d ParentTypeID=%d IntfType=%d Methods=%d Name="%s"',
     [Def.TypeID, Def.ParentTypeID, Def.IntfType, Def.MethodCount, Name]));
   for I := 0 to Def.MethodCount - 1 do
   begin
-    Stream.Read(Meth, SizeOf(Meth));
+    Stream.Read(@Meth, SizeOf(Meth));
     MethName := ReadString(Stream, Meth.NameLen);
     WriteLn(Format('      [%d] RetTypeID=%d Params=%d Name="%s"',
       [I, Meth.ReturnTypeID, Meth.ParamCount, MethName]));
   end;
 end;
 
-procedure DumpEnum(Stream: TStream);
+procedure DumpEnum(Stream: TMemoryInputStream);
 var
   Def: TDefEnum;
   Name: String;
   Member: TEnumMember;
   MemberName: String;
-  I: Integer;
+  I: Int32;
 begin
-  Stream.Read(Def, SizeOf(Def));
+  Stream.Read(@Def, SizeOf(Def));
   Name := ReadString(Stream, Def.NameLen);
   WriteLn(Format('    TypeID=%d Size=%d Members=%d Name="%s"',
     [Def.TypeID, Def.SizeInBytes, Def.MemberCount, Name]));
   for I := 0 to Def.MemberCount - 1 do
   begin
-    Stream.Read(Member, SizeOf(Member));
+    Stream.Read(@Member, SizeOf(Member));
     MemberName := ReadString(Stream, Member.NameLen);
     WriteLn(Format('      [%d] Value=%d Name="%s"', [I, Member.Value, MemberName]));
   end;
 end;
 
-procedure DumpSet(Stream: TStream);
+procedure DumpSet(Stream: TMemoryInputStream);
 var
   Def: TDefSet;
   Name: String;
 begin
-  Stream.Read(Def, SizeOf(Def));
+  Stream.Read(@Def, SizeOf(Def));
   Name := ReadString(Stream, Def.NameLen);
   WriteLn(Format('    TypeID=%d BaseTypeID=%d Size=%d LowerBound=%d Name="%s"',
     [Def.TypeID, Def.BaseTypeID, Def.SizeInBytes, Def.LowerBound, Name]));
 end;
 
-procedure DumpConstant(Stream: TStream);
+procedure DumpConstant(Stream: TMemoryInputStream);
 var
   Def: TDefConstant;
   Name: String;
   ValueBytes: TBytes;
-  I: Integer;
+  I: Int32;
 begin
-  Stream.Read(Def, SizeOf(Def));
+  Stream.Read(@Def, SizeOf(Def));
   SetLength(ValueBytes, Def.ValueLen);
   if Def.ValueLen > 0 then
-    Stream.Read(ValueBytes[0], Def.ValueLen);
+    Stream.Read(@ValueBytes[0], Def.ValueLen);
   Name := ReadString(Stream, Def.NameLen);
   Write(Format('    TypeID=%d Kind=%d ValueLen=%d Name="%s"',
     [Def.TypeID, Def.ConstKind, Def.ValueLen, Name]));
@@ -407,31 +405,31 @@ begin
       Write('...');
     Write(']');
   end;
-  WriteLn;
+  WriteLn();
 end;
 
-procedure DumpClassVar(Stream: TStream);
+procedure DumpClassVar(Stream: TMemoryInputStream);
 var
   Def: TDefClassVar;
   Name: String;
 begin
-  Stream.Read(Def, SizeOf(Def));
+  Stream.Read(@Def, SizeOf(Def));
   Name := ReadString(Stream, Def.NameLen);
   WriteLn(Format('    ClassTypeID=%d VarTypeID=%d Address=0x%x Name="%s"',
     [Def.ClassTypeID, Def.VarTypeID, Def.Address, Name]));
 end;
 
-procedure DumpClassConst(Stream: TStream);
+procedure DumpClassConst(Stream: TMemoryInputStream);
 var
   Def: TDefClassConst;
   Name: String;
   ValueBytes: TBytes;
-  I: Integer;
+  I: Int32;
 begin
-  Stream.Read(Def, SizeOf(Def));
+  Stream.Read(@Def, SizeOf(Def));
   SetLength(ValueBytes, Def.ValueLen);
   if Def.ValueLen > 0 then
-    Stream.Read(ValueBytes[0], Def.ValueLen);
+    Stream.Read(@ValueBytes[0], Def.ValueLen);
   Name := ReadString(Stream, Def.NameLen);
   Write(Format('    ClassTypeID=%d TypeID=%d Kind=%d ValueLen=%d Name="%s"',
     [Def.ClassTypeID, Def.TypeID, Def.ConstKind, Def.ValueLen, Name]));
@@ -447,7 +445,7 @@ begin
       Write('...');
     Write(']');
   end;
-  WriteLn;
+  WriteLn();
 end;
 
 function UnwindRuleKindToString(Kind: Byte): String;
@@ -462,29 +460,29 @@ begin
   end;
 end;
 
-procedure DumpUnwindInfo(Stream: TStream);
+procedure DumpUnwindInfo(Stream: TMemoryInputStream);
 var
   Def: TDefUnwindInfo;
   Rule: TUnwindRule;
-  I: Integer;
+  I: Int32;
 begin
-  Stream.Read(Def, SizeOf(Def));
+  Stream.Read(@Def, SizeOf(Def));
   WriteLn(Format('    LowPC=0x%x HighPC=0x%x Rules=%d',
     [Def.LowPC, Def.HighPC, Def.RuleCount]));
   for I := 0 to Def.RuleCount - 1 do
   begin
-    Stream.Read(Rule, SizeOf(Rule));
+    Stream.Read(@Rule, SizeOf(Rule));
     WriteLn(Format('      [%d] CodeOffset=+%d Kind=%s Operand=%d',
       [I, Rule.CodeOffset, UnwindRuleKindToString(Rule.RuleKind), Rule.Operand]));
   end;
 end;
 
-procedure DumpRuntimeHelper(Stream: TStream);
+procedure DumpRuntimeHelper(Stream: TMemoryInputStream);
 var
   Def: TDefRuntimeHelper;
   KindStr: String;
 begin
-  Stream.Read(Def, SizeOf(Def));
+  Stream.Read(@Def, SizeOf(Def));
   case Def.Kind of
     Ord(rhkStringRelease):   KindStr := 'StringRelease';
     Ord(rhkDynArrayRelease): KindStr := 'DynArrayRelease';
@@ -496,20 +494,20 @@ begin
   WriteLn(Format('    Kind=%s Address=0x%x', [KindStr, Def.Address]));
 end;
 
-procedure DumpUnitDirectory(Stream: TStream);
+procedure DumpUnitDirectory(Stream: TMemoryInputStream);
 var
-  UnitCnt: Word;
-  DataSize: Cardinal;
-  NameLen: Word;
+  UnitCnt: UInt16;
+  DataSize: UInt32;
+  NameLen: UInt16;
   Name: String;
-  I: Integer;
+  I: Int32;
 begin
-  Stream.Read(UnitCnt, 2);
+  Stream.Read(@UnitCnt, 2);
   WriteLn(Format('    UnitCount=%d', [UnitCnt]));
   for I := 0 to UnitCnt - 1 do
   begin
-    Stream.Read(DataSize, 4);
-    Stream.Read(NameLen, 2);
+    Stream.Read(@DataSize, 4);
+    Stream.Read(@NameLen, 2);
     Name := ReadString(Stream, NameLen);
     WriteLn(Format('      [%d] DataSize=%d Name="%s"', [I, DataSize, Name]));
   end;
@@ -518,26 +516,26 @@ end;
 
 { ---- Main processing ---- }
 
-procedure ProcessSection(Stream: TMemoryStream);
+procedure ProcessSection(Stream: TMemoryInputStream);
 var
   Header: TOPDFHeader;
   RecHeader: TOPDFRecordHeader;
   RecStart: Int64;
   UnitCounts: TRecordCounts;
-  TypeIDSet: array of Cardinal;
-  TypeIDCount: Integer;
-  TypeIDCapacity: Integer;
-  FilterTypeOrd: Integer;
+  TypeIDSet: array of UInt32;
+  TypeIDCount: Int32;
+  TypeIDCapacity: Int32;
+  FilterTypeOrd: Int32;
   PeekHeader: TOPDFHeader;
   RecType: Byte;
-  TypeID: Cardinal;
-  I: Integer;
+  TypeID: UInt32;
+  I: Int32;
   Found: Boolean;
   ShowRecord: Boolean;
 
-  procedure AddTypeID(ID: Cardinal);
+  procedure AddTypeID(ID: UInt32);
   var
-    J: Integer;
+    J: Int32;
   begin
     { Check if already in set }
     for J := 0 to TypeIDCount - 1 do
@@ -553,14 +551,14 @@ var
     Inc(TypeIDCount);
   end;
 
-  function ReadTypeIDFromPayload: Cardinal;
+  function ReadTypeIDFromPayload: UInt32;
   begin
     { All type records have TypeID as first 4 bytes }
     Result := 0;
-    if Stream.Position + 4 <= Stream.Size then
-      Stream.Read(Result, 4);
+    if Stream.Position() + 4 <= Stream.Size() then
+      Stream.Read(@Result, 4);
     { Seek back so the record dumper can re-read from start }
-    Stream.Seek(-4, soFromCurrent);
+    Stream.Seek(-4, soCurrent);
   end;
 
 begin
@@ -580,55 +578,55 @@ begin
   TypeIDCount := 0;
   SetLength(TypeIDSet, TypeIDCapacity);
 
-  FillChar(GlobalCounts, SizeOf(GlobalCounts), 0);
+  FillByte(GlobalCounts, SizeOf(GlobalCounts), 0);
   UnitCount := 0;
   TotalRecords := 0;
   TotalTypeRecords := 0;
 
   { Find first OPDF header }
-  Stream.Position := 0;
+  Stream.Seek(0, soBeginning);
 
-  while Stream.Position + SizeOf(TOPDFHeader) <= Stream.Size do
+  while Stream.Position() + SizeOf(TOPDFHeader) <= Stream.Size() do
   begin
     { Read and validate OPDF header }
-    Stream.Read(Header, SizeOf(Header));
-    if Header.Magic <> OPDF_MAGIC then
+    Stream.Read(@Header, SizeOf(Header));
+    if not HasOPDFMagic(Header) then
     begin
       { Not a header — scan forward for next OPDF magic }
-      Stream.Seek(-SizeOf(TOPDFHeader) + 1, soFromCurrent);
+      Stream.Seek(-SizeOf(TOPDFHeader) + 1, soCurrent);
       Continue;
     end;
 
     if OPDFHeaderProblem(Header) <> '' then
     begin
-      WriteLn('[ERROR] Unit at offset 0x', IntToHex(Stream.Position - SizeOf(TOPDFHeader), 1),
+      WriteLn('[ERROR] Unit at offset 0x', IntToHex(Stream.Position() - SizeOf(TOPDFHeader), 1),
         ': ', OPDFHeaderProblem(Header));
       Halt(1);
     end;
 
     Inc(UnitCount);
-    FillChar(UnitCounts, SizeOf(UnitCounts), 0);
+    FillByte(UnitCounts, SizeOf(UnitCounts), 0);
 
     if OptVerbose or (OptFilterFile = '') and (OptFilterType = '') then
       WriteLn(Format('Unit %d/%s at offset 0x%x (version=%d, arch=%s, ptr=%d)',
-        [UnitCount, '?', Stream.Position - SizeOf(TOPDFHeader),
+        [UnitCount, '?', Stream.Position() - SizeOf(TOPDFHeader),
          Header.Version, ArchToString(TTargetArch(Header.TargetArch)),
          Header.PointerSize]));
 
     { Parse records until next header or end of stream }
-    while Stream.Position + SizeOf(TOPDFRecordHeader) <= Stream.Size do
+    while Stream.Position() + SizeOf(TOPDFRecordHeader) <= Stream.Size() do
     begin
       { Peek ahead — is the next thing another OPDF header? }
-      if Stream.Position + SizeOf(TOPDFHeader) <= Stream.Size then
+      if Stream.Position() + SizeOf(TOPDFHeader) <= Stream.Size() then
       begin
-        Stream.Read(PeekHeader, SizeOf(PeekHeader));
-        Stream.Seek(-SizeOf(TOPDFHeader), soFromCurrent);
-        if PeekHeader.Magic = OPDF_MAGIC then
+        Stream.Read(@PeekHeader, SizeOf(PeekHeader));
+        Stream.Seek(-SizeOf(TOPDFHeader), soCurrent);
+        if HasOPDFMagic(PeekHeader) then
           Break; { Next unit header found }
       end;
 
       { Read record header }
-      Stream.Read(RecHeader, SizeOf(RecHeader));
+      Stream.Read(@RecHeader, SizeOf(RecHeader));
       RecType := RecHeader.RecType;
 
       if (RecType > MAX_REC_TYPE) or (RecHeader.RecSize = 0) or
@@ -638,13 +636,13 @@ begin
         Break;
       end;
 
-      RecStart := Stream.Position;
+      RecStart := Stream.Position();
 
       { Track type IDs }
       if IsTypeRecord(RecType) then
       begin
         Inc(TotalTypeRecords);
-        TypeID := ReadTypeIDFromPayload;
+        TypeID := ReadTypeIDFromPayload();
         AddTypeID(TypeID);
       end;
 
@@ -704,7 +702,7 @@ begin
       end;
 
       { Ensure stream position is correct regardless of whether we dumped }
-      Stream.Position := RecStart + RecHeader.RecSize;
+      Stream.Seek(RecStart + RecHeader.RecSize, soBeginning);
     end;
 
     { Print per-unit summary in default mode }
@@ -714,7 +712,7 @@ begin
       for I := 0 to MAX_REC_TYPE do
         if UnitCounts[I] > 0 then
           Write(Format('%s: %d  ', [RecordTypeToString(TOPDFRecordType(I)), UnitCounts[I]]));
-      WriteLn;
+      WriteLn();
     end;
   end;
 
@@ -723,21 +721,21 @@ end;
 
 procedure PrintSummary(SectionSize: Int64);
 var
-  I: Integer;
+  I: Int32;
   EstMemory: Int64;
-  LineInfoCount, FuncScopeCount, TypeCount, LocalVarCount: Cardinal;
+  LineInfoCount, FuncScopeCount, TypeCount, LocalVarCount: UInt32;
 begin
-  WriteLn;
+  WriteLn();
   WriteLn('=== Summary ===');
   WriteLn(Format('Units:              %d', [UnitCount]));
   WriteLn(Format('Total records:      %d', [TotalRecords]));
-  WriteLn;
+  WriteLn();
 
   for I := 0 to MAX_REC_TYPE do
     if GlobalCounts[I] > 0 then
       WriteLn(Format('  %-18s %6d', [RecordTypeToString(TOPDFRecordType(I)) + ':', GlobalCounts[I]]));
 
-  WriteLn;
+  WriteLn();
   WriteLn(Format('Unique TypeIDs:     %d  (%d type records — %.1fx duplication)',
     [UniqueTypeIDs, TotalTypeRecords,
      TotalTypeRecords / Max(UniqueTypeIDs, 1)]));
@@ -768,16 +766,16 @@ end;
 procedure PrintUsage;
 begin
   WriteLn('OPDF Dump - Diagnostic tool for OPDF debug sections');
-  WriteLn;
+  WriteLn();
   WriteLn('Usage: opdf_dump [options] <binary>');
-  WriteLn;
+  WriteLn();
   WriteLn('Options:');
   WriteLn('  -v               Verbose mode (decode every record)');
   WriteLn('  -f <filename>    Filter LineInfo by source filename');
   WriteLn('  -t <type>        Filter by record type name');
   WriteLn('  --version        Show version information and exit');
   WriteLn('  -h, --help       Show this help');
-  WriteLn;
+  WriteLn();
   WriteLn('Record types: Primitive, GlobalVar, ShortString, AnsiString,');
   WriteLn('  UnicodeString, Pointer, Array, Record, Class, Property,');
   WriteLn('  Method, LocalVar, Parameter, LineInfo, FunctionScope,');
@@ -788,17 +786,17 @@ end;
 
 procedure ParseArgs;
 var
-  I: Integer;
+  I: Int32;
 begin
   I := 1;
-  while I <= ParamCount do
+  while I <= ParamCount() do
   begin
     if ParamStr(I) = '-v' then
       OptVerbose := True
     else if ParamStr(I) = '-f' then
     begin
       Inc(I);
-      if I > ParamCount then
+      if I > ParamCount() then
       begin
         WriteLn('[ERROR] -f requires a filename argument');
         Halt(1);
@@ -808,7 +806,7 @@ begin
     else if ParamStr(I) = '-t' then
     begin
       Inc(I);
-      if I > ParamCount then
+      if I > ParamCount() then
       begin
         WriteLn('[ERROR] -t requires a type name argument');
         Halt(1);
@@ -823,13 +821,13 @@ begin
     end
     else if (ParamStr(I) = '-h') or (ParamStr(I) = '--help') then
     begin
-      PrintUsage;
+      PrintUsage();
       Halt(0);
     end
     else if ParamStr(I)[1] = '-' then
     begin
       WriteLn('[ERROR] Unknown option: ', ParamStr(I));
-      PrintUsage;
+      PrintUsage();
       Halt(1);
     end
     else
@@ -841,15 +839,15 @@ end;
 { ---- Main ---- }
 
 var
-  Section: TMemoryStream;
+  Section: TMemoryInputStream;
   Reader: IBinaryReader;
 
 begin
-  ParseArgs;
+  ParseArgs();
 
   if BinaryPath = '' then
   begin
-    PrintUsage;
+    PrintUsage();
     Halt(1);
   end;
 
@@ -876,13 +874,13 @@ begin
 
   try
     WriteLn(Format('OPDF Section Analysis: %s', [ExtractFileName(BinaryPath)]));
-    WriteLn(Format('Section size: %s', [FormatSize(Section.Size)]));
-    WriteLn;
+    WriteLn(Format('Section size: %s', [FormatSize(Section.Size())]));
+    WriteLn();
 
-    Section.Position := 0;
+    Section.Seek(0, soBeginning);
     ProcessSection(Section);
-    PrintSummary(Section.Size);
+    PrintSummary(Section.Size());
   finally
-    Section.Free;
+    Section.Free();
   end;
 end.

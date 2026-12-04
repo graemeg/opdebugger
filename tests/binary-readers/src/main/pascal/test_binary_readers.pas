@@ -14,10 +14,8 @@
 }
 program test_binary_readers;
 
-{$mode objfpc}{$H+}
-
 uses
-  Classes, SysUtils, pdr_binary, opdf_types;
+  SysUtils, Streams, IO.Files, pdr_binary, opdf_types, opdf_streams;
 
 const
   { ELF machine types }
@@ -48,9 +46,9 @@ const
   TEST_CPU_TYPE_ARM64     = 12 or $01000000;
 
 var
-  GTotalTests: Integer = 0;
-  GPassedTests: Integer = 0;
-  GFailedTests: Integer = 0;
+  GTotalTests: Int = 0;
+  GPassedTests: Int = 0;
+  GFailedTests: Int = 0;
   GTempDir: String;
 
 { ====================================================================
@@ -74,7 +72,7 @@ end;
 
 procedure Section(const Name: String);
 begin
-  WriteLn;
+  WriteLn();
   WriteLn('=== ', Name, ' ===');
 end;
 
@@ -87,61 +85,63 @@ end;
   Helper: write raw bytes to a stream
   ==================================================================== }
 
-procedure WriteBytes(S: TStream; const Data: array of Byte);
+procedure WriteBytes(S: TOutputStream; const Data: array of Byte);
 begin
   if Length(Data) > 0 then
-    S.WriteBuffer(Data[0], Length(Data));
+    WriteExact(S, @Data[0], Length(Data));
 end;
 
-procedure WriteCardinal(S: TStream; V: Cardinal);
+procedure WriteCardinal(S: TOutputStream; V: UInt32);
 begin
-  S.WriteBuffer(V, 4);
+  WriteExact(S, @V, 4);
 end;
 
-procedure WriteWord(S: TStream; V: Word);
+procedure WriteWord(S: TOutputStream; V: UInt16);
 begin
-  S.WriteBuffer(V, 2);
+  WriteExact(S, @V, 2);
 end;
 
-procedure WriteByte(S: TStream; V: Byte);
+procedure WriteByte(S: TOutputStream; V: Byte);
 begin
-  S.WriteBuffer(V, 1);
+  WriteExact(S, @V, 1);
 end;
 
-procedure WriteQWord(S: TStream; V: QWord);
+procedure WriteQWord(S: TOutputStream; V: UInt64);
 begin
-  S.WriteBuffer(V, 8);
+  WriteExact(S, @V, 8);
 end;
 
-procedure WritePadding(S: TStream; Count: Integer);
+procedure WritePadding(S: TOutputStream; Count: Int);
 var
   Zero: Byte;
-  I: Integer;
+  I: Int;
 begin
   Zero := 0;
   for I := 1 to Count do
-    S.WriteBuffer(Zero, 1);
+    WriteExact(S, @Zero, 1);
 end;
 
-procedure WriteString(S: TStream; const Str: String);
-var
-  I: Integer;
-  B: Byte;
+procedure WriteString(S: TOutputStream; const Str: String);
 begin
-  for I := 1 to Length(Str) do
-  begin
-    B := Ord(Str[I]);
-    S.WriteBuffer(B, 1);
-  end;
+  WriteExact(S, Pointer(Str), Length(Str));
 end;
 
-procedure WriteNullTermString(S: TStream; const Str: String);
+{ Append everything written to M so far to S. }
+procedure CopyOut(S: TOutputStream; M: TMemoryOutputStream);
+var
+  Data: String;
+begin
+  Data := M.ToString();
+  WriteExact(S, Pointer(Data), Length(Data));
+end;
+
+procedure WriteNullTermString(S: TOutputStream; const Str: String);
 var
   Zero: Byte;
 begin
   WriteString(S, Str);
   Zero := 0;
-  S.WriteBuffer(Zero, 1);
+  WriteExact(S, @Zero, 1);
 end;
 
 
@@ -150,45 +150,45 @@ end;
   ==================================================================== }
 
 function BuildELF64(const SectionName: String; const SectionData: array of Byte;
-  const SymbolName: String; SymbolValue: QWord; Machine: Word): String;
+  const SymbolName: String; SymbolValue: UInt64; Machine: UInt16): String;
 var
-  F: TFileStream;
+  F: TFileOutputStream;
   FilePath: String;
-  StringTableData: TMemoryStream;
-  SymStringTableData: TMemoryStream;
-  SymbolTable: TMemoryStream;
-  SHOffset: QWord;
-  StrTabOffset, SymTabOffset, SymStrOffset: QWord;
-  SectNameIdx, StrTabNameIdx, SymTabNameIdx, SymStrNameIdx: Cardinal;
-  SectDataOffset: QWord;
-  NumSections: Word;
-  SymNameIdx: Cardinal;
+  StringTableData: TMemoryOutputStream;
+  SymStringTableData: TMemoryOutputStream;
+  SymbolTable: TMemoryOutputStream;
+  SHOffset: UInt64;
+  StrTabOffset, SymTabOffset, SymStrOffset: UInt64;
+  SectNameIdx, StrTabNameIdx, SymTabNameIdx, SymStrNameIdx: UInt32;
+  SectDataOffset: UInt64;
+  NumSections: UInt16;
+  SymNameIdx: UInt32;
 begin
   FilePath := TempFile('test_elf64.bin');
-  F := TFileStream.Create(FilePath, fmCreate);
+  F := TFileOutputStream.Create(FilePath);
   try
     { Build section header string table (.shstrtab) }
-    StringTableData := TMemoryStream.Create;
+    StringTableData := TMemoryOutputStream.Create();
     try
       WriteByte(StringTableData, 0);  { index 0 = empty string }
-      SectNameIdx := StringTableData.Position;
+      SectNameIdx := StringTableData.Position();
       WriteNullTermString(StringTableData, SectionName);
-      StrTabNameIdx := StringTableData.Position;
+      StrTabNameIdx := StringTableData.Position();
       WriteNullTermString(StringTableData, '.shstrtab');
-      SymTabNameIdx := StringTableData.Position;
+      SymTabNameIdx := StringTableData.Position();
       WriteNullTermString(StringTableData, '.symtab');
-      SymStrNameIdx := StringTableData.Position;
+      SymStrNameIdx := StringTableData.Position();
       WriteNullTermString(StringTableData, '.strtab');
 
       { Build symbol string table }
-      SymStringTableData := TMemoryStream.Create;
+      SymStringTableData := TMemoryOutputStream.Create();
       try
         WriteByte(SymStringTableData, 0);  { index 0 = empty }
-        SymNameIdx := SymStringTableData.Position;
+        SymNameIdx := SymStringTableData.Position();
         WriteNullTermString(SymStringTableData, SymbolName);
 
         { Build symbol table (1 null entry + 1 real entry) }
-        SymbolTable := TMemoryStream.Create;
+        SymbolTable := TMemoryOutputStream.Create();
         try
           { Null symbol (entry 0) }
           WritePadding(SymbolTable, 24);  { sizeof TElf64Sym = 24 }
@@ -209,10 +209,10 @@ begin
             [section headers (5 entries: null, section, symtab, strtab, shstrtab)]
           }
           SectDataOffset := 64;
-          SymStrOffset := SectDataOffset + QWord(Length(SectionData));
-          SymTabOffset := SymStrOffset + QWord(SymStringTableData.Size);
-          StrTabOffset := SymTabOffset + QWord(SymbolTable.Size);
-          SHOffset := StrTabOffset + QWord(StringTableData.Size);
+          SymStrOffset := SectDataOffset + UInt64(Length(SectionData));
+          SymTabOffset := SymStrOffset + UInt64(SymStringTableData.Size());
+          StrTabOffset := SymTabOffset + UInt64(SymbolTable.Size());
+          SHOffset := StrTabOffset + UInt64(StringTableData.Size());
           NumSections := 5;
 
           { Write ELF64 header }
@@ -238,19 +238,16 @@ begin
 
           { Section data }
           if Length(SectionData) > 0 then
-            F.WriteBuffer(SectionData[0], Length(SectionData));
+            WriteExact(F, @SectionData[0], Length(SectionData));
 
           { Symbol string table }
-          SymStringTableData.Position := 0;
-          F.CopyFrom(SymStringTableData, SymStringTableData.Size);
+          CopyOut(F, SymStringTableData);
 
           { Symbol table }
-          SymbolTable.Position := 0;
-          F.CopyFrom(SymbolTable, SymbolTable.Size);
+          CopyOut(F, SymbolTable);
 
           { Section header string table }
-          StringTableData.Position := 0;
-          F.CopyFrom(StringTableData, StringTableData.Size);
+          CopyOut(F, StringTableData);
 
           { Section headers }
           { [0] Null section }
@@ -274,7 +271,7 @@ begin
           WriteQWord(F, 0);                 { sh_flags }
           WriteQWord(F, 0);                 { sh_addr }
           WriteQWord(F, SymTabOffset);      { sh_offset }
-          WriteQWord(F, SymbolTable.Size);  { sh_size }
+          WriteQWord(F, UInt64(SymbolTable.Size()));  { sh_size }
           WriteCardinal(F, 3);              { sh_link -> .strtab (index 3) }
           WriteCardinal(F, 1);              { sh_info: index of first non-local }
           WriteQWord(F, 8);                 { sh_addralign }
@@ -286,7 +283,7 @@ begin
           WriteQWord(F, 0);
           WriteQWord(F, 0);
           WriteQWord(F, SymStrOffset);      { sh_offset }
-          WriteQWord(F, SymStringTableData.Size); { sh_size }
+          WriteQWord(F, UInt64(SymStringTableData.Size())); { sh_size }
           WriteCardinal(F, 0);
           WriteCardinal(F, 0);
           WriteQWord(F, 1);
@@ -298,23 +295,23 @@ begin
           WriteQWord(F, 0);
           WriteQWord(F, 0);
           WriteQWord(F, StrTabOffset);      { sh_offset }
-          WriteQWord(F, StringTableData.Size); { sh_size }
+          WriteQWord(F, UInt64(StringTableData.Size())); { sh_size }
           WriteCardinal(F, 0);
           WriteCardinal(F, 0);
           WriteQWord(F, 1);
           WriteQWord(F, 0);
 
         finally
-          SymbolTable.Free;
+          SymbolTable.Free();
         end;
       finally
-        SymStringTableData.Free;
+        SymStringTableData.Free();
       end;
     finally
-      StringTableData.Free;
+      StringTableData.Free();
     end;
   finally
-    F.Free;
+    F.Free();
   end;
   Result := FilePath;
 end;
@@ -325,43 +322,43 @@ end;
   ==================================================================== }
 
 function BuildELF32(const SectionName: String; const SectionData: array of Byte;
-  const SymbolName: String; SymbolValue: Cardinal; Machine: Word): String;
+  const SymbolName: String; SymbolValue: UInt32; Machine: UInt16): String;
 var
-  F: TFileStream;
+  F: TFileOutputStream;
   FilePath: String;
-  StringTableData: TMemoryStream;
-  SymStringTableData: TMemoryStream;
-  SymbolTable: TMemoryStream;
-  SectDataOffset, SymStrOffset, SymTabOffset, StrTabOffset, SHOffset: Cardinal;
-  SectNameIdx, StrTabNameIdx, SymTabNameIdx, SymStrNameIdx: Cardinal;
-  NumSections: Word;
-  SymNameIdx: Cardinal;
+  StringTableData: TMemoryOutputStream;
+  SymStringTableData: TMemoryOutputStream;
+  SymbolTable: TMemoryOutputStream;
+  SectDataOffset, SymStrOffset, SymTabOffset, StrTabOffset, SHOffset: UInt32;
+  SectNameIdx, StrTabNameIdx, SymTabNameIdx, SymStrNameIdx: UInt32;
+  NumSections: UInt16;
+  SymNameIdx: UInt32;
 begin
   FilePath := TempFile('test_elf32.bin');
-  F := TFileStream.Create(FilePath, fmCreate);
+  F := TFileOutputStream.Create(FilePath);
   try
     { Section header string table }
-    StringTableData := TMemoryStream.Create;
+    StringTableData := TMemoryOutputStream.Create();
     try
       WriteByte(StringTableData, 0);
-      SectNameIdx := StringTableData.Position;
+      SectNameIdx := StringTableData.Position();
       WriteNullTermString(StringTableData, SectionName);
-      StrTabNameIdx := StringTableData.Position;
+      StrTabNameIdx := StringTableData.Position();
       WriteNullTermString(StringTableData, '.shstrtab');
-      SymTabNameIdx := StringTableData.Position;
+      SymTabNameIdx := StringTableData.Position();
       WriteNullTermString(StringTableData, '.symtab');
-      SymStrNameIdx := StringTableData.Position;
+      SymStrNameIdx := StringTableData.Position();
       WriteNullTermString(StringTableData, '.strtab');
 
       { Symbol string table }
-      SymStringTableData := TMemoryStream.Create;
+      SymStringTableData := TMemoryOutputStream.Create();
       try
         WriteByte(SymStringTableData, 0);
-        SymNameIdx := SymStringTableData.Position;
+        SymNameIdx := SymStringTableData.Position();
         WriteNullTermString(SymStringTableData, SymbolName);
 
         { Symbol table: null + 1 real (16 bytes each for ELF32) }
-        SymbolTable := TMemoryStream.Create;
+        SymbolTable := TMemoryOutputStream.Create();
         try
           WritePadding(SymbolTable, 16);  { null entry }
           { Elf32_Sym: st_name(4), st_value(4), st_size(4), st_info(1), st_other(1), st_shndx(2) }
@@ -374,10 +371,10 @@ begin
 
           { Layout: [ELF32 header=52 bytes][section data][sym strtab][symtab][shstrtab][section hdrs] }
           SectDataOffset := 52;
-          SymStrOffset := SectDataOffset + Cardinal(Length(SectionData));
-          SymTabOffset := SymStrOffset + Cardinal(SymStringTableData.Size);
-          StrTabOffset := SymTabOffset + Cardinal(SymbolTable.Size);
-          SHOffset := StrTabOffset + Cardinal(StringTableData.Size);
+          SymStrOffset := SectDataOffset + UInt32(Length(SectionData));
+          SymTabOffset := SymStrOffset + UInt32(SymStringTableData.Size());
+          StrTabOffset := SymTabOffset + UInt32(SymbolTable.Size());
+          SHOffset := StrTabOffset + UInt32(StringTableData.Size());
           NumSections := 5;
 
           { ELF32 header }
@@ -403,19 +400,16 @@ begin
 
           { Section data }
           if Length(SectionData) > 0 then
-            F.WriteBuffer(SectionData[0], Length(SectionData));
+            WriteExact(F, @SectionData[0], Length(SectionData));
 
           { Symbol string table }
-          SymStringTableData.Position := 0;
-          F.CopyFrom(SymStringTableData, SymStringTableData.Size);
+          CopyOut(F, SymStringTableData);
 
           { Symbol table }
-          SymbolTable.Position := 0;
-          F.CopyFrom(SymbolTable, SymbolTable.Size);
+          CopyOut(F, SymbolTable);
 
           { Section header string table }
-          StringTableData.Position := 0;
-          F.CopyFrom(StringTableData, StringTableData.Size);
+          CopyOut(F, StringTableData);
 
           { Section headers (40 bytes each for ELF32) }
           { [0] Null }
@@ -439,7 +433,7 @@ begin
           WriteCardinal(F, 0);
           WriteCardinal(F, 0);
           WriteCardinal(F, SymTabOffset);
-          WriteCardinal(F, SymbolTable.Size);
+          WriteCardinal(F, UInt32(SymbolTable.Size()));
           WriteCardinal(F, 3);  { sh_link -> .strtab }
           WriteCardinal(F, 1);
           WriteCardinal(F, 4);
@@ -451,7 +445,7 @@ begin
           WriteCardinal(F, 0);
           WriteCardinal(F, 0);
           WriteCardinal(F, SymStrOffset);
-          WriteCardinal(F, SymStringTableData.Size);
+          WriteCardinal(F, UInt32(SymStringTableData.Size()));
           WriteCardinal(F, 0);
           WriteCardinal(F, 0);
           WriteCardinal(F, 1);
@@ -463,23 +457,23 @@ begin
           WriteCardinal(F, 0);
           WriteCardinal(F, 0);
           WriteCardinal(F, StrTabOffset);
-          WriteCardinal(F, StringTableData.Size);
+          WriteCardinal(F, UInt32(StringTableData.Size()));
           WriteCardinal(F, 0);
           WriteCardinal(F, 0);
           WriteCardinal(F, 1);
           WriteCardinal(F, 0);
 
         finally
-          SymbolTable.Free;
+          SymbolTable.Free();
         end;
       finally
-        SymStringTableData.Free;
+        SymStringTableData.Free();
       end;
     finally
-      StringTableData.Free;
+      StringTableData.Free();
     end;
   finally
-    F.Free;
+    F.Free();
   end;
   Result := FilePath;
 end;
@@ -490,30 +484,30 @@ end;
   ==================================================================== }
 
 function BuildPE(const SectionName: String; const SectionData: array of Byte;
-  const SymbolName: String; SymbolValue: Cardinal;
-  Is64: Boolean; Machine: Word): String;
+  const SymbolName: String; SymbolValue: UInt32;
+  Is64: Boolean; Machine: UInt16): String;
 var
-  F: TFileStream;
+  F: TFileOutputStream;
   FilePath: String;
-  DOSStubSize: Integer;
-  PESignatureOffset: Cardinal;
-  OptionalHeaderSize: Word;
+  DOSStubSize: Int;
+  PESignatureOffset: UInt32;
+  OptionalHeaderSize: UInt16;
   SectionHeaderOffset: Int64;
-  SectionDataOffset: Cardinal;
-  SymbolTableOffset: Cardinal;
-  SymStrData: TMemoryStream;
+  SectionDataOffset: UInt32;
+  SymbolTableOffset: UInt32;
+  SymStrData: TMemoryOutputStream;
   SectNameBytes: array[0..7] of Byte;
   SymNameBytes: array[0..7] of Byte;
-  I: Integer;
-  StrTableSize: Cardinal;
-  NameOffset: Cardinal;
+  I: Int;
+  StrTableSize: UInt32;
+  NameOffset: UInt32;
 begin
   if Is64 then
     FilePath := TempFile('test_pe64.bin')
   else
     FilePath := TempFile('test_pe32.bin');
 
-  F := TFileStream.Create(FilePath, fmCreate);
+  F := TFileOutputStream.Create(FilePath);
   try
     { DOS header (minimal 64 bytes) }
     DOSStubSize := 64;
@@ -537,21 +531,21 @@ begin
       - Section data starts after headers
       - Symbol table follows section data
       - String table follows symbol table }
-    SectionHeaderOffset := F.Position + 20 + OptionalHeaderSize;
+    SectionHeaderOffset := F.Position() + 20 + OptionalHeaderSize;
     SectionDataOffset := SectionHeaderOffset + 40;  { 1 section header = 40 bytes }
 
     { Align to 512 for realism (not strictly needed for our parser) }
-    SymbolTableOffset := SectionDataOffset + Cardinal(Length(SectionData));
+    SymbolTableOffset := SectionDataOffset + UInt32(Length(SectionData));
 
     { Build symbol string table (for long names) }
-    SymStrData := TMemoryStream.Create;
+    SymStrData := TMemoryOutputStream.Create();
     try
       { COFF string table starts with its size (4 bytes) }
       WriteCardinal(SymStrData, 0);  { placeholder, fill later }
-      NameOffset := SymStrData.Position;
+      NameOffset := SymStrData.Position();
       WriteNullTermString(SymStrData, SymbolName);
-      StrTableSize := SymStrData.Size;
-      SymStrData.Position := 0;
+      StrTableSize := SymStrData.Size();
+      SymStrData.Seek(0, soBeginning);
       WriteCardinal(SymStrData, StrTableSize);
 
       { Write COFF header fields }
@@ -571,11 +565,11 @@ begin
       WritePadding(F, OptionalHeaderSize - 2);
 
       { Section header }
-      FillChar(SectNameBytes, 8, 0);
+      FillByte(SectNameBytes, 8, 0);
       for I := 0 to Length(SectionName) - 1 do
         if I < 8 then
-          SectNameBytes[I] := Ord(SectionName[I + 1]);
-      F.WriteBuffer(SectNameBytes, 8);
+          SectNameBytes[I] := SectionName[I];
+      WriteExact(F, @SectNameBytes, 8);
       WriteCardinal(F, Length(SectionData)); { VirtualSize }
       WriteCardinal(F, 0);                  { VirtualAddress }
       WriteCardinal(F, Length(SectionData)); { SizeOfRawData }
@@ -588,25 +582,25 @@ begin
 
       { Section data }
       if Length(SectionData) > 0 then
-        F.WriteBuffer(SectionData[0], Length(SectionData));
+        WriteExact(F, @SectionData[0], Length(SectionData));
 
       { Symbol table }
       { Entry 0: null symbol }
       WritePadding(F, 18);
 
       { Entry 1: real symbol }
-      FillChar(SymNameBytes, 8, 0);
+      FillByte(SymNameBytes, 8, 0);
       if Length(SymbolName) <= 8 then
       begin
         for I := 0 to Length(SymbolName) - 1 do
-          SymNameBytes[I] := Ord(SymbolName[I + 1]);
+          SymNameBytes[I] := SymbolName[I];
       end
       else
       begin
         { Long name: first 4 bytes = 0, next 4 = offset into string table }
-        PCardinal(@SymNameBytes[4])^ := NameOffset;
+        PUInt32(@SymNameBytes[4])^ := NameOffset;
       end;
-      F.WriteBuffer(SymNameBytes, 8);
+      WriteExact(F, @SymNameBytes, 8);
       WriteCardinal(F, SymbolValue);  { Value }
       WriteWord(F, 1);               { SectionNumber }
       WriteWord(F, $20);             { Type: function }
@@ -614,14 +608,13 @@ begin
       WriteByte(F, 0);               { NumberOfAuxSymbols }
 
       { String table }
-      SymStrData.Position := 0;
-      F.CopyFrom(SymStrData, SymStrData.Size);
+      CopyOut(F, SymStrData);
 
     finally
-      SymStrData.Free;
+      SymStrData.Free();
     end;
   finally
-    F.Free;
+    F.Free();
   end;
   Result := FilePath;
 end;
@@ -632,21 +625,21 @@ end;
   ==================================================================== }
 
 function BuildMachO(const SectionData: array of Byte;
-  const SymbolName: String; SymbolValue: QWord;
-  Is64: Boolean; CPUType: Cardinal; const SegName: String = '__DATA'): String;
+  const SymbolName: String; SymbolValue: UInt64;
+  Is64: Boolean; CPUType: UInt32; const SegName: String = '__DATA'): String;
 var
-  F: TFileStream;
+  F: TFileOutputStream;
   FilePath: String;
-  HeaderSize: Integer;
-  SegCmdSize, SectSize: Integer;
-  SymtabCmdSize: Integer;
-  LCSize: Integer;
-  DataOffset: Integer;
-  SymtabOffset: Integer;
-  StrTabOffset: Integer;
-  SymEntrySize: Integer;
-  StrTable: TMemoryStream;
-  SymNameIdx: Cardinal;
+  HeaderSize: Int;
+  SegCmdSize, SectSize: Int;
+  SymtabCmdSize: Int;
+  LCSize: Int;
+  DataOffset: Int;
+  SymtabOffset: Int;
+  StrTabOffset: Int;
+  SymEntrySize: Int;
+  StrTable: TMemoryOutputStream;
+  SymNameIdx: UInt32;
 begin
   if Is64 then
   begin
@@ -671,17 +664,17 @@ begin
   DataOffset := HeaderSize + LCSize;
 
   { Build string table }
-  StrTable := TMemoryStream.Create;
+  StrTable := TMemoryOutputStream.Create();
   try
     WriteByte(StrTable, 0);  { empty string at index 0 }
     { Mach-O symbols have leading underscore }
-    SymNameIdx := StrTable.Position;
+    SymNameIdx := StrTable.Position();
     WriteNullTermString(StrTable, '_' + SymbolName);
 
     SymtabOffset := DataOffset + Length(SectionData);
     StrTabOffset := SymtabOffset + (2 * SymEntrySize);  { null + real }
 
-    F := TFileStream.Create(FilePath, fmCreate);
+    F := TFileOutputStream.Create(FilePath);
     try
       { Mach-O header }
       if Is64 then
@@ -707,7 +700,7 @@ begin
         WritePadding(F, 16 - Length(SegName));
         WriteQWord(F, 0);             { vmaddr }
         WriteQWord(F, 0);             { vmsize }
-        WriteQWord(F, DataOffset);    { fileoff }
+        WriteQWord(F, UInt64(DataOffset));    { fileoff }
         WriteQWord(F, Length(SectionData)); { filesize }
         WriteCardinal(F, 7);          { maxprot }
         WriteCardinal(F, 7);          { initprot }
@@ -767,11 +760,11 @@ begin
       WriteCardinal(F, SymtabOffset);  { symoff }
       WriteCardinal(F, 2);             { nsyms }
       WriteCardinal(F, StrTabOffset);  { stroff }
-      WriteCardinal(F, StrTable.Size); { strsize }
+      WriteCardinal(F, UInt32(StrTable.Size())); { strsize }
 
       { Section data }
       if Length(SectionData) > 0 then
-        F.WriteBuffer(SectionData[0], Length(SectionData));
+        WriteExact(F, @SectionData[0], Length(SectionData));
 
       { Symbol table }
       { Entry 0: null }
@@ -791,18 +784,17 @@ begin
         WriteByte(F, $0F);
         WriteByte(F, 1);
         WriteWord(F, 0);
-        WriteCardinal(F, Cardinal(SymbolValue));
+        WriteCardinal(F, UInt32(SymbolValue));
       end;
 
       { String table }
-      StrTable.Position := 0;
-      F.CopyFrom(StrTable, StrTable.Size);
+      CopyOut(F, StrTable);
 
     finally
-      F.Free;
+      F.Free();
     end;
   finally
-    StrTable.Free;
+    StrTable.Free();
   end;
   Result := FilePath;
 end;
@@ -815,7 +807,7 @@ end;
 procedure TestFormatDetection;
 var
   Path: String;
-  F: TFileStream;
+  F: TFileOutputStream;
 begin
   Section('Format Detection');
 
@@ -836,26 +828,26 @@ begin
   Check(DetectBinaryFormat(Path) = bfPE, 'PE32+ detected as bfPE');
 
   { Mach-O 64 }
-  Path := BuildMachO([$FA, $CE], 'test', $5000, True, Cardinal(TEST_CPU_TYPE_X86_64));
+  Path := BuildMachO([$FA, $CE], 'test', $5000, True, UInt32(TEST_CPU_TYPE_X86_64));
   Check(DetectBinaryFormat(Path) = bfMachO, 'Mach-O 64 detected as bfMachO');
 
   { Mach-O 32 }
-  Path := BuildMachO([$FA, $CE], 'test', $6000, False, Cardinal(TEST_CPU_TYPE_I386));
+  Path := BuildMachO([$FA, $CE], 'test', $6000, False, UInt32(TEST_CPU_TYPE_I386));
   Check(DetectBinaryFormat(Path) = bfMachO, 'Mach-O 32 detected as bfMachO');
 
   { Empty file }
   Path := TempFile('empty.bin');
-  F := TFileStream.Create(Path, fmCreate);
-  F.Free;
+  F := TFileOutputStream.Create(Path);
+  F.Free();
   Check(DetectBinaryFormat(Path) = bfUnknown, 'Empty file detected as bfUnknown');
 
   { Garbage file }
   Path := TempFile('garbage.bin');
-  F := TFileStream.Create(Path, fmCreate);
+  F := TFileOutputStream.Create(Path);
   try
     WriteBytes(F, [$00, $11, $22, $33, $44, $55]);
   finally
-    F.Free;
+    F.Free();
   end;
   Check(DetectBinaryFormat(Path) = bfUnknown, 'Garbage file detected as bfUnknown');
 
@@ -873,7 +865,7 @@ procedure TestELF64Reader;
 var
   Path: String;
   Reader: IBinaryReader;
-  Stream: TMemoryStream;
+  Stream: TMemoryInputStream;
   Buf: array[0..3] of Byte;
 begin
   Section('ELF64 Reader');
@@ -882,19 +874,19 @@ begin
   Reader := CreateBinaryReader(Path);
   Check(Reader <> nil, 'Factory creates reader for ELF64');
 
-  Check(Reader.GetPointerSize = 8, 'ELF64 pointer size = 8');
-  Check(Reader.GetArchitecture = archX86_64, 'ELF64 x86_64 architecture');
+  Check(Reader.GetPointerSize() = 8, 'ELF64 pointer size = 8');
+  Check(Reader.GetArchitecture() = archX86_64, 'ELF64 x86_64 architecture');
 
   { Extract section }
   Stream := Reader.ExtractSection('.opdf');
   Check(Stream <> nil, 'ELF64 .opdf section found');
   if Stream <> nil then
   begin
-    Check(Stream.Size = 4, 'ELF64 .opdf section size = 4');
-    Stream.ReadBuffer(Buf, 4);
+    Check(Stream.Size() = 4, 'ELF64 .opdf section size = 4');
+    ReadExact(Stream, @Buf, 4);
     Check((Buf[0] = $DE) and (Buf[1] = $AD) and (Buf[2] = $BE) and (Buf[3] = $EF),
       'ELF64 .opdf section data correct');
-    Stream.Free;
+    Stream.Free();
   end;
 
   { Missing section }
@@ -916,7 +908,7 @@ procedure TestELF32Reader;
 var
   Path: String;
   Reader: IBinaryReader;
-  Stream: TMemoryStream;
+  Stream: TMemoryInputStream;
   Buf: array[0..3] of Byte;
 begin
   Section('ELF32 Reader');
@@ -925,18 +917,18 @@ begin
   Reader := CreateBinaryReader(Path);
   Check(Reader <> nil, 'Factory creates reader for ELF32');
 
-  Check(Reader.GetPointerSize = 4, 'ELF32 pointer size = 4');
-  Check(Reader.GetArchitecture = archI386, 'ELF32 i386 architecture');
+  Check(Reader.GetPointerSize() = 4, 'ELF32 pointer size = 4');
+  Check(Reader.GetArchitecture() = archI386, 'ELF32 i386 architecture');
 
   Stream := Reader.ExtractSection('.opdf');
   Check(Stream <> nil, 'ELF32 .opdf section found');
   if Stream <> nil then
   begin
-    Check(Stream.Size = 4, 'ELF32 .opdf section size = 4');
-    Stream.ReadBuffer(Buf, 4);
+    Check(Stream.Size() = 4, 'ELF32 .opdf section size = 4');
+    ReadExact(Stream, @Buf, 4);
     Check((Buf[0] = $01) and (Buf[1] = $02) and (Buf[2] = $03) and (Buf[3] = $04),
       'ELF32 .opdf section data correct');
-    Stream.Free;
+    Stream.Free();
   end;
 
   Check(Reader.FindSymbolAddress('i386_func') = $08048000, 'ELF32 symbol lookup');
@@ -956,19 +948,19 @@ begin
 
   Path := BuildELF64('.opdf', [$00], 'x', 0, 62);
   Reader := CreateBinaryReader(Path);
-  Check(Reader.GetArchitecture = archX86_64, 'ELF64 EM_X86_64 -> archX86_64');
+  Check(Reader.GetArchitecture() = archX86_64, 'ELF64 EM_X86_64 -> archX86_64');
 
   Path := BuildELF32('.opdf', [$00], 'x', 0, 3);
   Reader := CreateBinaryReader(Path);
-  Check(Reader.GetArchitecture = archI386, 'ELF32 EM_386 -> archI386');
+  Check(Reader.GetArchitecture() = archI386, 'ELF32 EM_386 -> archI386');
 
   Path := BuildELF64('.opdf', [$00], 'x', 0, 183);
   Reader := CreateBinaryReader(Path);
-  Check(Reader.GetArchitecture = archAArch64, 'ELF64 EM_AARCH64 -> archAArch64');
+  Check(Reader.GetArchitecture() = archAArch64, 'ELF64 EM_AARCH64 -> archAArch64');
 
   Path := BuildELF32('.opdf', [$00], 'x', 0, 40);
   Reader := CreateBinaryReader(Path);
-  Check(Reader.GetArchitecture = archARM, 'ELF32 EM_ARM -> archARM');
+  Check(Reader.GetArchitecture() = archARM, 'ELF32 EM_ARM -> archARM');
 end;
 
 
@@ -980,7 +972,7 @@ procedure TestPE32Reader;
 var
   Path: String;
   Reader: IBinaryReader;
-  Stream: TMemoryStream;
+  Stream: TMemoryInputStream;
   Buf: array[0..3] of Byte;
 begin
   Section('PE32 Reader');
@@ -989,18 +981,18 @@ begin
   Reader := CreateBinaryReader(Path);
   Check(Reader <> nil, 'Factory creates reader for PE32');
 
-  Check(Reader.GetPointerSize = 4, 'PE32 pointer size = 4');
-  Check(Reader.GetArchitecture = archI386, 'PE32 i386 architecture');
+  Check(Reader.GetPointerSize() = 4, 'PE32 pointer size = 4');
+  Check(Reader.GetArchitecture() = archI386, 'PE32 i386 architecture');
 
   Stream := Reader.ExtractSection('.opdf');
   Check(Stream <> nil, 'PE32 .opdf section found');
   if Stream <> nil then
   begin
-    Check(Stream.Size = 4, 'PE32 .opdf section size = 4');
-    Stream.ReadBuffer(Buf, 4);
+    Check(Stream.Size() = 4, 'PE32 .opdf section size = 4');
+    ReadExact(Stream, @Buf, 4);
     Check((Buf[0] = $AA) and (Buf[1] = $BB) and (Buf[2] = $CC) and (Buf[3] = $DD),
       'PE32 .opdf section data correct');
-    Stream.Free;
+    Stream.Free();
   end;
 
   Stream := Reader.ExtractSection('.nosuch');
@@ -1020,7 +1012,7 @@ procedure TestPE64Reader;
 var
   Path: String;
   Reader: IBinaryReader;
-  Stream: TMemoryStream;
+  Stream: TMemoryInputStream;
   Buf: array[0..1] of Byte;
 begin
   Section('PE32+ (64-bit) Reader');
@@ -1029,17 +1021,17 @@ begin
   Reader := CreateBinaryReader(Path);
   Check(Reader <> nil, 'Factory creates reader for PE32+');
 
-  Check(Reader.GetPointerSize = 8, 'PE32+ pointer size = 8');
-  Check(Reader.GetArchitecture = archX86_64, 'PE32+ x86_64 architecture');
+  Check(Reader.GetPointerSize() = 8, 'PE32+ pointer size = 8');
+  Check(Reader.GetArchitecture() = archX86_64, 'PE32+ x86_64 architecture');
 
   Stream := Reader.ExtractSection('.opdf');
   Check(Stream <> nil, 'PE32+ .opdf section found');
   if Stream <> nil then
   begin
-    Check(Stream.Size = 2, 'PE32+ .opdf section size = 2');
-    Stream.ReadBuffer(Buf, 2);
+    Check(Stream.Size() = 2, 'PE32+ .opdf section size = 2');
+    ReadExact(Stream, @Buf, 2);
     Check((Buf[0] = $EE) and (Buf[1] = $FF), 'PE32+ .opdf section data correct');
-    Stream.Free;
+    Stream.Free();
   end;
 end;
 
@@ -1052,36 +1044,36 @@ procedure TestMachO64Reader;
 var
   Path: String;
   Reader: IBinaryReader;
-  Stream: TMemoryStream;
+  Stream: TMemoryInputStream;
   Buf: array[0..3] of Byte;
 begin
   Section('Mach-O 64-bit Reader');
 
   Path := BuildMachO([$11, $22, $33, $44], 'macho_func', $100001000,
-    True, Cardinal(TEST_CPU_TYPE_X86_64));
+    True, UInt32(TEST_CPU_TYPE_X86_64));
   Reader := CreateBinaryReader(Path);
   Check(Reader <> nil, 'Factory creates reader for Mach-O 64');
 
-  Check(Reader.GetPointerSize = 8, 'Mach-O 64 pointer size = 8');
-  Check(Reader.GetArchitecture = archX86_64, 'Mach-O 64 x86_64 architecture');
+  Check(Reader.GetPointerSize() = 8, 'Mach-O 64 pointer size = 8');
+  Check(Reader.GetArchitecture() = archX86_64, 'Mach-O 64 x86_64 architecture');
 
   { Mach-O uses __DATA,__opdf but the reader maps .opdf -> __DATA,__opdf }
   Stream := Reader.ExtractSection('.opdf');
   Check(Stream <> nil, 'Mach-O 64 .opdf section found (mapped from __DATA,__opdf)');
   if Stream <> nil then
   begin
-    Check(Stream.Size = 4, 'Mach-O 64 .opdf section size = 4');
-    Stream.ReadBuffer(Buf, 4);
+    Check(Stream.Size() = 4, 'Mach-O 64 .opdf section size = 4');
+    ReadExact(Stream, @Buf, 4);
     Check((Buf[0] = $11) and (Buf[1] = $22) and (Buf[2] = $33) and (Buf[3] = $44),
       'Mach-O 64 .opdf section data correct');
-    Stream.Free;
+    Stream.Free();
   end;
 
   { Direct segment,section naming }
   Stream := Reader.ExtractSection('__DATA,__opdf');
   Check(Stream <> nil, 'Mach-O 64 __DATA,__opdf direct naming works');
   if Stream <> nil then
-    Stream.Free;
+    Stream.Free();
 
   { Missing section }
   Stream := Reader.ExtractSection('.nosuch');
@@ -1101,13 +1093,13 @@ procedure TestMachOOpdfInOwnSegment;
 var
   Path: String;
   Reader: IBinaryReader;
-  Stream: TMemoryStream;
+  Stream: TMemoryInputStream;
   Buf: array[0..1] of Byte;
 begin
   Section('Mach-O 64-bit: __opdf in its own segment');
 
   Path := BuildMachO([$AB, $CD], 'f', $100001000,
-    True, Cardinal(TEST_CPU_TYPE_ARM64), '__OPDF');
+    True, UInt32(TEST_CPU_TYPE_ARM64), '__OPDF');
   Reader := CreateBinaryReader(Path);
   Check(Reader <> nil, 'Factory creates reader for arm64 Mach-O');
   if Reader = nil then Exit;
@@ -1116,21 +1108,21 @@ begin
   Check(Stream <> nil, '.opdf found in __OPDF,__opdf');
   if Stream <> nil then
   begin
-    Check(Stream.Size = 2, '__OPDF,__opdf section size = 2');
-    Stream.ReadBuffer(Buf, 2);
+    Check(Stream.Size() = 2, '__OPDF,__opdf section size = 2');
+    ReadExact(Stream, @Buf, 2);
     Check((Buf[0] = $AB) and (Buf[1] = $CD), '__OPDF,__opdf section data correct');
-    Stream.Free;
+    Stream.Free();
   end;
 
   Stream := Reader.ExtractSection('__OPDF,__opdf');
   Check(Stream <> nil, '__OPDF,__opdf direct naming works');
   if Stream <> nil then
-    Stream.Free;
+    Stream.Free();
 
   Stream := Reader.ExtractSection('__DATA,__opdf');
   Check(Stream = nil, 'explicit __DATA,__opdf does not match __OPDF,__opdf');
   if Stream <> nil then
-    Stream.Free;
+    Stream.Free();
 end;
 
 
@@ -1142,24 +1134,24 @@ procedure TestMachO32Reader;
 var
   Path: String;
   Reader: IBinaryReader;
-  Stream: TMemoryStream;
+  Stream: TMemoryInputStream;
 begin
   Section('Mach-O 32-bit Reader');
 
   Path := BuildMachO([$55, $66], 'macho32_func', $00002000,
-    False, Cardinal(TEST_CPU_TYPE_I386));
+    False, UInt32(TEST_CPU_TYPE_I386));
   Reader := CreateBinaryReader(Path);
   Check(Reader <> nil, 'Factory creates reader for Mach-O 32');
 
-  Check(Reader.GetPointerSize = 4, 'Mach-O 32 pointer size = 4');
-  Check(Reader.GetArchitecture = archI386, 'Mach-O 32 i386 architecture');
+  Check(Reader.GetPointerSize() = 4, 'Mach-O 32 pointer size = 4');
+  Check(Reader.GetArchitecture() = archI386, 'Mach-O 32 i386 architecture');
 
   Stream := Reader.ExtractSection('.opdf');
   Check(Stream <> nil, 'Mach-O 32 .opdf section found');
   if Stream <> nil then
   begin
-    Check(Stream.Size = 2, 'Mach-O 32 .opdf section size = 2');
-    Stream.Free;
+    Check(Stream.Size() = 2, 'Mach-O 32 .opdf section size = 2');
+    Stream.Free();
   end;
 
   Check(Reader.FindSymbolAddress('macho32_func') = $00002000, 'Mach-O 32 symbol lookup');
@@ -1177,21 +1169,21 @@ var
 begin
   Section('Mach-O Architecture Detection');
 
-  Path := BuildMachO([$00], 'x', 0, True, Cardinal(TEST_CPU_TYPE_X86_64));
+  Path := BuildMachO([$00], 'x', 0, True, UInt32(TEST_CPU_TYPE_X86_64));
   Reader := CreateBinaryReader(Path);
-  Check(Reader.GetArchitecture = archX86_64, 'Mach-O CPU_TYPE_X86_64 -> archX86_64');
+  Check(Reader.GetArchitecture() = archX86_64, 'Mach-O CPU_TYPE_X86_64 -> archX86_64');
 
-  Path := BuildMachO([$00], 'x', 0, False, Cardinal(TEST_CPU_TYPE_I386));
+  Path := BuildMachO([$00], 'x', 0, False, UInt32(TEST_CPU_TYPE_I386));
   Reader := CreateBinaryReader(Path);
-  Check(Reader.GetArchitecture = archI386, 'Mach-O CPU_TYPE_I386 -> archI386');
+  Check(Reader.GetArchitecture() = archI386, 'Mach-O CPU_TYPE_I386 -> archI386');
 
-  Path := BuildMachO([$00], 'x', 0, True, Cardinal(TEST_CPU_TYPE_ARM64));
+  Path := BuildMachO([$00], 'x', 0, True, UInt32(TEST_CPU_TYPE_ARM64));
   Reader := CreateBinaryReader(Path);
-  Check(Reader.GetArchitecture = archAArch64, 'Mach-O CPU_TYPE_ARM64 -> archAArch64');
+  Check(Reader.GetArchitecture() = archAArch64, 'Mach-O CPU_TYPE_ARM64 -> archAArch64');
 
-  Path := BuildMachO([$00], 'x', 0, False, Cardinal(TEST_CPU_TYPE_ARM));
+  Path := BuildMachO([$00], 'x', 0, False, UInt32(TEST_CPU_TYPE_ARM));
   Reader := CreateBinaryReader(Path);
-  Check(Reader.GetArchitecture = archARM, 'Mach-O CPU_TYPE_ARM -> archARM');
+  Check(Reader.GetArchitecture() = archARM, 'Mach-O CPU_TYPE_ARM -> archARM');
 end;
 
 
@@ -1203,7 +1195,7 @@ procedure TestFactory;
 var
   Path: String;
   Reader: IBinaryReader;
-  F: TFileStream;
+  F: TFileOutputStream;
 begin
   Section('Factory Function');
 
@@ -1213,18 +1205,18 @@ begin
 
   { Empty file returns nil }
   Path := TempFile('factory_empty.bin');
-  F := TFileStream.Create(Path, fmCreate);
-  F.Free;
+  F := TFileOutputStream.Create(Path);
+  F.Free();
   Reader := CreateBinaryReader(Path);
   Check(Reader = nil, 'Factory returns nil for empty file');
 
   { Garbage file returns nil }
   Path := TempFile('factory_garbage.bin');
-  F := TFileStream.Create(Path, fmCreate);
+  F := TFileOutputStream.Create(Path);
   try
     WriteBytes(F, [$00, $11, $22, $33, $44, $55, $66, $77]);
   finally
-    F.Free;
+    F.Free();
   end;
   Reader := CreateBinaryReader(Path);
   Check(Reader = nil, 'Factory returns nil for garbage file');
@@ -1244,10 +1236,10 @@ procedure TestLargeSection;
 var
   Path: String;
   Reader: IBinaryReader;
-  Stream: TMemoryStream;
+  Stream: TMemoryInputStream;
   Data: array of Byte;
   ReadBack: array of Byte;
-  I: Integer;
+  I: Int;
   Match: Boolean;
 begin
   Section('Large Section Data');
@@ -1264,9 +1256,9 @@ begin
   Check(Stream <> nil, 'Large section extracted');
   if Stream <> nil then
   begin
-    Check(Stream.Size = 65536, 'Large section size = 65536');
-    SetLength(ReadBack, Stream.Size);
-    Stream.ReadBuffer(ReadBack[0], Stream.Size);
+    Check(Stream.Size() = 65536, 'Large section size = 65536');
+    SetLength(ReadBack, Stream.Size());
+    ReadExact(Stream, @ReadBack[0], Stream.Size());
     Match := True;
     for I := 0 to High(Data) do
       if ReadBack[I] <> Data[I] then
@@ -1275,7 +1267,7 @@ begin
         Break;
       end;
     Check(Match, 'Large section data integrity verified');
-    Stream.Free;
+    Stream.Free();
   end;
 end;
 
@@ -1293,19 +1285,19 @@ begin
 
   Path := BuildPE('.opdf', [$00], 'x', 0, False, $014C);
   Reader := CreateBinaryReader(Path);
-  Check(Reader.GetArchitecture = archI386, 'PE IMAGE_FILE_MACHINE_I386 -> archI386');
+  Check(Reader.GetArchitecture() = archI386, 'PE IMAGE_FILE_MACHINE_I386 -> archI386');
 
   Path := BuildPE('.opdf', [$00], 'x', 0, True, $8664);
   Reader := CreateBinaryReader(Path);
-  Check(Reader.GetArchitecture = archX86_64, 'PE IMAGE_FILE_MACHINE_AMD64 -> archX86_64');
+  Check(Reader.GetArchitecture() = archX86_64, 'PE IMAGE_FILE_MACHINE_AMD64 -> archX86_64');
 
   Path := BuildPE('.opdf', [$00], 'x', 0, False, $01C0);
   Reader := CreateBinaryReader(Path);
-  Check(Reader.GetArchitecture = archARM, 'PE IMAGE_FILE_MACHINE_ARM -> archARM');
+  Check(Reader.GetArchitecture() = archARM, 'PE IMAGE_FILE_MACHINE_ARM -> archARM');
 
   Path := BuildPE('.opdf', [$00], 'x', 0, True, $AA64);
   Reader := CreateBinaryReader(Path);
-  Check(Reader.GetArchitecture = archAArch64, 'PE IMAGE_FILE_MACHINE_ARM64 -> archAArch64');
+  Check(Reader.GetArchitecture() = archAArch64, 'PE IMAGE_FILE_MACHINE_ARM64 -> archAArch64');
 end;
 
 
@@ -1316,7 +1308,7 @@ end;
 procedure TestInterfaceLifetime;
 var
   Reader: IBinaryReader;
-  Stream: TMemoryStream;
+  Stream: TMemoryInputStream;
   Path: String;
 begin
   Section('Interface Lifetime');
@@ -1328,7 +1320,7 @@ begin
   Stream := Reader.ExtractSection('.opdf');
   Check(Stream <> nil, 'Section extracted while reader alive');
   if Stream <> nil then
-    Stream.Free;
+    Stream.Free();
 
   { Reader should be collected when variable goes out of scope (set to nil) }
   Reader := nil;
@@ -1341,22 +1333,8 @@ end;
   ==================================================================== }
 
 procedure CleanupTempFiles;
-var
-  SR: TSearchRec;
-  Path: String;
 begin
-  if FindFirst(GTempDir + '*', faAnyFile, SR) = 0 then
-  begin
-    repeat
-      if (SR.Name <> '.') and (SR.Name <> '..') then
-      begin
-        Path := GTempDir + SR.Name;
-        DeleteFile(Path);
-      end;
-    until FindNext(SR) <> 0;
-    FindClose(SR);
-  end;
-  RemoveDir(GTempDir);
+  DeleteTree(GTempDir);
 end;
 
 
@@ -1365,7 +1343,7 @@ end;
   ==================================================================== }
 
 begin
-  GTempDir := GetTempDir + 'pdr_binary_test_' + IntToStr(GetProcessID) + DirectorySeparator;
+  GTempDir := GetTempDir() + 'pdr_binary_test_' + IntToStr(GetProcessID()) + DirectorySeparator;
   ForceDirectories(GTempDir);
 
   WriteLn('Binary Reader Unit Tests');
@@ -1373,36 +1351,36 @@ begin
   WriteLn('Temp dir: ', GTempDir);
 
   try
-    TestFormatDetection;
-    TestELF64Reader;
-    TestELF32Reader;
-    TestELFArchitectures;
-    TestPE32Reader;
-    TestPE64Reader;
-    TestPEArchitectures;
-    TestMachO64Reader;
-    TestMachOOpdfInOwnSegment;
-    TestMachO32Reader;
-    TestMachOArchitectures;
-    TestFactory;
-    TestLargeSection;
-    TestInterfaceLifetime;
+    TestFormatDetection();
+    TestELF64Reader();
+    TestELF32Reader();
+    TestELFArchitectures();
+    TestPE32Reader();
+    TestPE64Reader();
+    TestPEArchitectures();
+    TestMachO64Reader();
+    TestMachOOpdfInOwnSegment();
+    TestMachO32Reader();
+    TestMachOArchitectures();
+    TestFactory();
+    TestLargeSection();
+    TestInterfaceLifetime();
   except
     on E: Exception do
     begin
-      WriteLn;
+      WriteLn();
       WriteLn('UNEXPECTED EXCEPTION: ', E.ClassName, ': ', E.Message);
       Inc(GFailedTests);
     end;
   end;
 
-  WriteLn;
+  WriteLn();
   WriteLn('========================');
   WriteLn('Total:  ', GTotalTests);
   WriteLn('Passed: ', GPassedTests);
   WriteLn('Failed: ', GFailedTests);
 
-  CleanupTempFiles;
+  CleanupTempFiles();
 
   if GFailedTests > 0 then
     Halt(1);

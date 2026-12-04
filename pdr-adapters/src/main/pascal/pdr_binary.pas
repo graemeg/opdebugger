@@ -12,27 +12,24 @@
 }
 unit pdr_binary;
 
-{$mode objfpc}{$H+}
-
 interface
 
 uses
-  Classes, SysUtils, opdf_types;
+  SysUtils, Streams, opdf_types, opdf_streams;
 
 type
   TBinaryFormat = (bfUnknown, bfELF, bfPE, bfMachO);
 
   IBinaryReader = interface
-    ['{A1B2C3D4-E5F6-7890-ABCD-EF1234567890}']
-    function ExtractSection(const Name: String): TMemoryStream;
-    function FindSymbolAddress(const Name: String): QWord;
+    function ExtractSection(const Name: String): TMemoryInputStream;
+    function FindSymbolAddress(const Name: String): UInt64;
     function GetPointerSize: Byte;
     function GetArchitecture: TTargetArch;
   end;
 
   { Detect binary format from the first bytes of a file or stream }
   function DetectBinaryFormat(const FilePath: String): TBinaryFormat;
-  function DetectBinaryFormatFromStream(AStream: TStream): TBinaryFormat;
+  function DetectBinaryFormatFromStream(AStream: TFileInputStream): TBinaryFormat;
 
   { Factory: create the appropriate reader for a binary file.
     Returns nil if the format is unrecognised or the file cannot be opened. }
@@ -43,24 +40,24 @@ type
   ELF Reader — supports ELF32 and ELF64
   ==================================================================== }
 type
-  TELFBinaryReader = class(TInterfacedObject, IBinaryReader)
+  TELFBinaryReader = class(TObject, IBinaryReader)
   private
     FFilePath: String;
-    FStream: TFileStream;
+    FStream: TFileInputStream;
     FIs64Bit: Boolean;
 
     { ELF64 structures }
-    function ExtractSection64(const Name: String): TMemoryStream;
-    function FindSymbolAddress64(const Name: String): QWord;
+    function ExtractSection64(const Name: String): TMemoryInputStream;
+    function FindSymbolAddress64(const Name: String): UInt64;
 
     { ELF32 structures }
-    function ExtractSection32(const Name: String): TMemoryStream;
-    function FindSymbolAddress32(const Name: String): QWord;
+    function ExtractSection32(const Name: String): TMemoryInputStream;
+    function FindSymbolAddress32(const Name: String): UInt64;
   public
     constructor Create(const AFilePath: String);
     destructor Destroy; override;
-    function ExtractSection(const Name: String): TMemoryStream;
-    function FindSymbolAddress(const Name: String): QWord;
+    function ExtractSection(const Name: String): TMemoryInputStream;
+    function FindSymbolAddress(const Name: String): UInt64;
     function GetPointerSize: Byte;
     function GetArchitecture: TTargetArch;
   end;
@@ -70,23 +67,23 @@ type
   PE/COFF Reader — supports PE32 and PE32+ (64-bit)
   ==================================================================== }
 type
-  TPEBinaryReader = class(TInterfacedObject, IBinaryReader)
+  TPEBinaryReader = class(TObject, IBinaryReader)
   private
     FFilePath: String;
-    FStream: TFileStream;
+    FStream: TFileInputStream;
     FIs64Bit: Boolean;
-    FMachine: Word;
+    FMachine: UInt16;
     FSectionHeaderOffset: Int64;
-    FNumberOfSections: Word;
+    FNumberOfSections: UInt16;
 
     function ReadPEHeaders: Boolean;
     function FindSectionByName(const Name: String;
-      out Offset: QWord; out Size: QWord): Boolean;
+      out Offset: UInt64; out Size: UInt64): Boolean;
   public
     constructor Create(const AFilePath: String);
     destructor Destroy; override;
-    function ExtractSection(const Name: String): TMemoryStream;
-    function FindSymbolAddress(const Name: String): QWord;
+    function ExtractSection(const Name: String): TMemoryInputStream;
+    function FindSymbolAddress(const Name: String): UInt64;
     function GetPointerSize: Byte;
     function GetArchitecture: TTargetArch;
   end;
@@ -96,23 +93,23 @@ type
   Mach-O Reader — supports 32-bit, 64-bit, and fat/universal binaries
   ==================================================================== }
 type
-  TMachOBinaryReader = class(TInterfacedObject, IBinaryReader)
+  TMachOBinaryReader = class(TObject, IBinaryReader)
   private
     FFilePath: String;
-    FStream: TFileStream;
+    FStream: TFileInputStream;
     FIs64Bit: Boolean;
-    FCPUType: Cardinal;
+    FCPUType: UInt32;
     FBaseOffset: Int64;
 
-    function FindSliceForHost(out SliceOffset, SliceSize: QWord): Boolean;
+    function FindSliceForHost(out SliceOffset, SliceSize: UInt64): Boolean;
     function ReadMachOHeaders: Boolean;
     function FindSection(const SegName, SectName: String;
-      out Offset: QWord; out Size: QWord): Boolean;
+      out Offset: UInt64; out Size: UInt64): Boolean;
   public
     constructor Create(const AFilePath: String);
     destructor Destroy; override;
-    function ExtractSection(const Name: String): TMemoryStream;
-    function FindSymbolAddress(const Name: String): QWord;
+    function ExtractSection(const Name: String): TMemoryInputStream;
+    function FindSymbolAddress(const Name: String): UInt64;
     function GetPointerSize: Byte;
     function GetArchitecture: TTargetArch;
   end;
@@ -141,7 +138,7 @@ const
 
   { PE }
   PE_MAGIC: array[0..1] of Byte = ($4D, $5A);  { 'MZ' }
-  PE_SIGNATURE: Cardinal = $00004550;            { 'PE\0\0' }
+  PE_SIGNATURE: UInt32 = $00004550;            { 'PE\0\0' }
   PE_OPT_MAGIC_32  = $010B;
   PE_OPT_MAGIC_64  = $020B;
 
@@ -176,244 +173,244 @@ type
   { ELF64 header }
   TElf64Header = packed record
     e_ident: array[0..15] of Byte;
-    e_type: Word;
-    e_machine: Word;
-    e_version: Cardinal;
-    e_entry: QWord;
-    e_phoff: QWord;
-    e_shoff: QWord;
-    e_flags: Cardinal;
-    e_ehsize: Word;
-    e_phentsize: Word;
-    e_phnum: Word;
-    e_shentsize: Word;
-    e_shnum: Word;
-    e_shstrndx: Word;
+    e_type: UInt16;
+    e_machine: UInt16;
+    e_version: UInt32;
+    e_entry: UInt64;
+    e_phoff: UInt64;
+    e_shoff: UInt64;
+    e_flags: UInt32;
+    e_ehsize: UInt16;
+    e_phentsize: UInt16;
+    e_phnum: UInt16;
+    e_shentsize: UInt16;
+    e_shnum: UInt16;
+    e_shstrndx: UInt16;
   end;
 
   TElf64SectionHeader = packed record
-    sh_name: Cardinal;
-    sh_type: Cardinal;
-    sh_flags: QWord;
-    sh_addr: QWord;
-    sh_offset: QWord;
-    sh_size: QWord;
-    sh_link: Cardinal;
-    sh_info: Cardinal;
-    sh_addralign: QWord;
-    sh_entsize: QWord;
+    sh_name: UInt32;
+    sh_type: UInt32;
+    sh_flags: UInt64;
+    sh_addr: UInt64;
+    sh_offset: UInt64;
+    sh_size: UInt64;
+    sh_link: UInt32;
+    sh_info: UInt32;
+    sh_addralign: UInt64;
+    sh_entsize: UInt64;
   end;
 
   TElf64Sym = packed record
-    st_name: Cardinal;
+    st_name: UInt32;
     st_info: Byte;
     st_other: Byte;
-    st_shndx: Word;
-    st_value: QWord;
-    st_size: QWord;
+    st_shndx: UInt16;
+    st_value: UInt64;
+    st_size: UInt64;
   end;
 
   { ELF32 header }
   TElf32Header = packed record
     e_ident: array[0..15] of Byte;
-    e_type: Word;
-    e_machine: Word;
-    e_version: Cardinal;
-    e_entry: Cardinal;
-    e_phoff: Cardinal;
-    e_shoff: Cardinal;
-    e_flags: Cardinal;
-    e_ehsize: Word;
-    e_phentsize: Word;
-    e_phnum: Word;
-    e_shentsize: Word;
-    e_shnum: Word;
-    e_shstrndx: Word;
+    e_type: UInt16;
+    e_machine: UInt16;
+    e_version: UInt32;
+    e_entry: UInt32;
+    e_phoff: UInt32;
+    e_shoff: UInt32;
+    e_flags: UInt32;
+    e_ehsize: UInt16;
+    e_phentsize: UInt16;
+    e_phnum: UInt16;
+    e_shentsize: UInt16;
+    e_shnum: UInt16;
+    e_shstrndx: UInt16;
   end;
 
   TElf32SectionHeader = packed record
-    sh_name: Cardinal;
-    sh_type: Cardinal;
-    sh_flags: Cardinal;
-    sh_addr: Cardinal;
-    sh_offset: Cardinal;
-    sh_size: Cardinal;
-    sh_link: Cardinal;
-    sh_info: Cardinal;
-    sh_addralign: Cardinal;
-    sh_entsize: Cardinal;
+    sh_name: UInt32;
+    sh_type: UInt32;
+    sh_flags: UInt32;
+    sh_addr: UInt32;
+    sh_offset: UInt32;
+    sh_size: UInt32;
+    sh_link: UInt32;
+    sh_info: UInt32;
+    sh_addralign: UInt32;
+    sh_entsize: UInt32;
   end;
 
   TElf32Sym = packed record
-    st_name: Cardinal;
-    st_value: Cardinal;
-    st_size: Cardinal;
+    st_name: UInt32;
+    st_value: UInt32;
+    st_size: UInt32;
     st_info: Byte;
     st_other: Byte;
-    st_shndx: Word;
+    st_shndx: UInt16;
   end;
 
   { PE/COFF structures }
   TPECOFFHeader = packed record
-    Machine: Word;
-    NumberOfSections: Word;
-    TimeDateStamp: Cardinal;
-    PointerToSymbolTable: Cardinal;
-    NumberOfSymbols: Cardinal;
-    SizeOfOptionalHeader: Word;
-    Characteristics: Word;
+    Machine: UInt16;
+    NumberOfSections: UInt16;
+    TimeDateStamp: UInt32;
+    PointerToSymbolTable: UInt32;
+    NumberOfSymbols: UInt32;
+    SizeOfOptionalHeader: UInt16;
+    Characteristics: UInt16;
   end;
 
   TPESectionHeader = packed record
     Name: array[0..7] of Byte;
-    VirtualSize: Cardinal;
-    VirtualAddress: Cardinal;
-    SizeOfRawData: Cardinal;
-    PointerToRawData: Cardinal;
-    PointerToRelocations: Cardinal;
-    PointerToLinenumbers: Cardinal;
-    NumberOfRelocations: Word;
-    NumberOfLinenumbers: Word;
-    Characteristics: Cardinal;
+    VirtualSize: UInt32;
+    VirtualAddress: UInt32;
+    SizeOfRawData: UInt32;
+    PointerToRawData: UInt32;
+    PointerToRelocations: UInt32;
+    PointerToLinenumbers: UInt32;
+    NumberOfRelocations: UInt16;
+    NumberOfLinenumbers: UInt16;
+    Characteristics: UInt32;
   end;
 
   TPECOFFSymbol = packed record
     Name: array[0..7] of Byte;
-    Value: Cardinal;
-    SectionNumber: SmallInt;
-    SymType: Word;
+    Value: UInt32;
+    SectionNumber: Int16;
+    SymType: UInt16;
     StorageClass: Byte;
     NumberOfAuxSymbols: Byte;
   end;
 
   { Mach-O structures }
   TMachHeader32 = packed record
-    magic: Cardinal;
-    cputype: Cardinal;
-    cpusubtype: Cardinal;
-    filetype: Cardinal;
-    ncmds: Cardinal;
-    sizeofcmds: Cardinal;
-    flags: Cardinal;
+    magic: UInt32;
+    cputype: UInt32;
+    cpusubtype: UInt32;
+    filetype: UInt32;
+    ncmds: UInt32;
+    sizeofcmds: UInt32;
+    flags: UInt32;
   end;
 
   TMachHeader64 = packed record
-    magic: Cardinal;
-    cputype: Cardinal;
-    cpusubtype: Cardinal;
-    filetype: Cardinal;
-    ncmds: Cardinal;
-    sizeofcmds: Cardinal;
-    flags: Cardinal;
-    reserved: Cardinal;
+    magic: UInt32;
+    cputype: UInt32;
+    cpusubtype: UInt32;
+    filetype: UInt32;
+    ncmds: UInt32;
+    sizeofcmds: UInt32;
+    flags: UInt32;
+    reserved: UInt32;
   end;
 
   TLoadCommand = packed record
-    cmd: Cardinal;
-    cmdsize: Cardinal;
+    cmd: UInt32;
+    cmdsize: UInt32;
   end;
 
   TSegmentCommand32 = packed record
-    cmd: Cardinal;
-    cmdsize: Cardinal;
-    segname: array[0..15] of Char;
-    vmaddr: Cardinal;
-    vmsize: Cardinal;
-    fileoff: Cardinal;
-    filesize: Cardinal;
-    maxprot: Cardinal;
-    initprot: Cardinal;
-    nsects: Cardinal;
-    flags: Cardinal;
+    cmd: UInt32;
+    cmdsize: UInt32;
+    segname: array[0..15] of Byte;
+    vmaddr: UInt32;
+    vmsize: UInt32;
+    fileoff: UInt32;
+    filesize: UInt32;
+    maxprot: UInt32;
+    initprot: UInt32;
+    nsects: UInt32;
+    flags: UInt32;
   end;
 
   TSegmentCommand64 = packed record
-    cmd: Cardinal;
-    cmdsize: Cardinal;
-    segname: array[0..15] of Char;
-    vmaddr: QWord;
-    vmsize: QWord;
-    fileoff: QWord;
-    filesize: QWord;
-    maxprot: Cardinal;
-    initprot: Cardinal;
-    nsects: Cardinal;
-    flags: Cardinal;
+    cmd: UInt32;
+    cmdsize: UInt32;
+    segname: array[0..15] of Byte;
+    vmaddr: UInt64;
+    vmsize: UInt64;
+    fileoff: UInt64;
+    filesize: UInt64;
+    maxprot: UInt32;
+    initprot: UInt32;
+    nsects: UInt32;
+    flags: UInt32;
   end;
 
   TMachOSection32 = packed record
-    sectname: array[0..15] of Char;
-    segname: array[0..15] of Char;
-    addr: Cardinal;
-    size: Cardinal;
-    offset: Cardinal;
-    align_: Cardinal;
-    reloff: Cardinal;
-    nreloc: Cardinal;
-    flags: Cardinal;
-    reserved1: Cardinal;
-    reserved2: Cardinal;
+    sectname: array[0..15] of Byte;
+    segname: array[0..15] of Byte;
+    addr: UInt32;
+    size: UInt32;
+    offset: UInt32;
+    align_: UInt32;
+    reloff: UInt32;
+    nreloc: UInt32;
+    flags: UInt32;
+    reserved1: UInt32;
+    reserved2: UInt32;
   end;
 
   TMachOSection64 = packed record
-    sectname: array[0..15] of Char;
-    segname: array[0..15] of Char;
-    addr: QWord;
-    size: QWord;
-    offset: Cardinal;
-    align_: Cardinal;
-    reloff: Cardinal;
-    nreloc: Cardinal;
-    flags: Cardinal;
-    reserved1: Cardinal;
-    reserved2: Cardinal;
-    reserved3: Cardinal;
+    sectname: array[0..15] of Byte;
+    segname: array[0..15] of Byte;
+    addr: UInt64;
+    size: UInt64;
+    offset: UInt32;
+    align_: UInt32;
+    reloff: UInt32;
+    nreloc: UInt32;
+    flags: UInt32;
+    reserved1: UInt32;
+    reserved2: UInt32;
+    reserved3: UInt32;
   end;
 
   TSymtabCommand = packed record
-    cmd: Cardinal;
-    cmdsize: Cardinal;
-    symoff: Cardinal;
-    nsyms: Cardinal;
-    stroff: Cardinal;
-    strsize: Cardinal;
+    cmd: UInt32;
+    cmdsize: UInt32;
+    symoff: UInt32;
+    nsyms: UInt32;
+    stroff: UInt32;
+    strsize: UInt32;
   end;
 
   TNList32 = packed record
-    n_strx: Cardinal;
+    n_strx: UInt32;
     n_type: Byte;
     n_sect: Byte;
-    n_desc: SmallInt;
-    n_value: Cardinal;
+    n_desc: Int16;
+    n_value: UInt32;
   end;
 
   TNList64 = packed record
-    n_strx: Cardinal;
+    n_strx: UInt32;
     n_type: Byte;
     n_sect: Byte;
-    n_desc: Word;
-    n_value: QWord;
+    n_desc: UInt16;
+    n_value: UInt64;
   end;
 
   TFatHeader = packed record
-    magic: Cardinal;
-    nfat_arch: Cardinal;
+    magic: UInt32;
+    nfat_arch: UInt32;
   end;
 
   TFatArch = packed record
-    cputype: Cardinal;
-    cpusubtype: Cardinal;
-    offset: Cardinal;
-    size: Cardinal;
-    align_: Cardinal;
+    cputype: UInt32;
+    cpusubtype: UInt32;
+    offset: UInt32;
+    size: UInt32;
+    align_: UInt32;
   end;
 
 
 { Helper: read a null-terminated string from a byte array }
-function ExtractNullTermString(const Buf: array of Byte; StartIdx: Cardinal;
-  BufLen: Cardinal): String;
+function ExtractNullTermString(const Buf: array of Byte; StartIdx: UInt32;
+  BufLen: UInt32): String;
 var
-  Idx: Cardinal;
+  Idx: UInt32;
 begin
   Result := '';
   Idx := StartIdx;
@@ -424,7 +421,7 @@ begin
   end;
 end;
 
-function SwapDWord(V: Cardinal): Cardinal;
+function SwapDWord(V: UInt32): UInt32;
 begin
   Result := ((V and $FF) shl 24) or
             ((V and $FF00) shl 8) or
@@ -433,22 +430,9 @@ begin
 end;
 
 { Extract a fixed-length null-padded C string (e.g. section names) }
-function FixedCString(const Buf: array of Char; Len: Integer): String;
+function FixedCStringFromBytes(const Buf: array of Byte; Len: Int): String;
 var
-  I: Integer;
-begin
-  Result := '';
-  for I := 0 to Len - 1 do
-  begin
-    if Buf[I] = #0 then
-      Break;
-    Result := Result + Buf[I];
-  end;
-end;
-
-function FixedCStringFromBytes(const Buf: array of Byte; Len: Integer): String;
-var
-  I: Integer;
+  I: Int;
 begin
   Result := '';
   for I := 0 to Len - 1 do
@@ -464,19 +448,19 @@ end;
   Format Detection
   ==================================================================== }
 
-function DetectBinaryFormatFromStream(AStream: TStream): TBinaryFormat;
+function DetectBinaryFormatFromStream(AStream: TFileInputStream): TBinaryFormat;
 var
   Magic: array[0..3] of Byte;
   SavePos: Int64;
-  BytesRead: Integer;
+  BytesRead: Int;
 begin
   Result := bfUnknown;
-  SavePos := AStream.Position;
+  SavePos := AStream.Position();
   try
-    if AStream.Size < 4 then
+    if AStream.Size() < 4 then
       Exit;
-    AStream.Position := 0;
-    BytesRead := AStream.Read(Magic, 4);
+    AStream.Seek(0, soBeginning);
+    BytesRead := AStream.Read(@Magic, 4);
     if BytesRead < 2 then
       Exit;
 
@@ -499,30 +483,30 @@ begin
     { Mach-O: various magic values (including fat/universal) }
     if BytesRead >= 4 then
     begin
-      case PCardinal(@Magic[0])^ of
+      case PUInt32(@Magic[0])^ of
         MH_MAGIC_32, MH_MAGIC_64, MH_CIGAM_32, MH_CIGAM_64,
         FAT_MAGIC, FAT_CIGAM:
           Result := bfMachO;
       end;
     end;
   finally
-    AStream.Position := SavePos;
+    AStream.Seek(SavePos, soBeginning);
   end;
 end;
 
 function DetectBinaryFormat(const FilePath: String): TBinaryFormat;
 var
-  F: TFileStream;
+  F: TFileInputStream;
 begin
   Result := bfUnknown;
   if not FileExists(FilePath) then
     Exit;
   try
-    F := TFileStream.Create(FilePath, fmOpenRead or fmShareDenyNone);
+    F := TFileInputStream.Create(FilePath);
     try
       Result := DetectBinaryFormatFromStream(F);
     finally
-      F.Free;
+      F.Free();
     end;
   except
     Result := bfUnknown;
@@ -556,22 +540,22 @@ constructor TELFBinaryReader.Create(const AFilePath: String);
 var
   ELFClass: Byte;
 begin
-  inherited Create;
+  inherited Create();
   FFilePath := AFilePath;
-  FStream := TFileStream.Create(AFilePath, fmOpenRead or fmShareDenyNone);
+  FStream := TFileInputStream.Create(AFilePath);
 
-  if FStream.Size < 5 then
+  if FStream.Size() < 5 then
     raise Exception.Create('File too small to be an ELF binary');
 
-  FStream.Position := 4;  { skip magic }
-  FStream.ReadBuffer(ELFClass, 1);
+  FStream.Seek(4, soBeginning);  { skip magic }
+  ReadExact(FStream, @ELFClass, 1);
   FIs64Bit := (ELFClass = ELFCLASS64);
 end;
 
 destructor TELFBinaryReader.Destroy;
 begin
-  FStream.Free;
-  inherited Destroy;
+  FStream.Free();
+  inherited Destroy();
 end;
 
 function TELFBinaryReader.GetPointerSize: Byte;
@@ -584,10 +568,10 @@ end;
 
 function TELFBinaryReader.GetArchitecture: TTargetArch;
 var
-  Machine: Word;
+  Machine: UInt16;
 begin
-  FStream.Position := 18;  { e_machine offset is the same for ELF32 and ELF64 }
-  FStream.ReadBuffer(Machine, 2);
+  FStream.Seek(18, soBeginning);  { e_machine offset is the same for ELF32 and ELF64 }
+  ReadExact(FStream, @Machine, 2);
   case Machine of
     EM_386:     Result := archI386;
     EM_X86_64:  Result := archX86_64;
@@ -600,7 +584,7 @@ begin
   end;
 end;
 
-function TELFBinaryReader.ExtractSection(const Name: String): TMemoryStream;
+function TELFBinaryReader.ExtractSection(const Name: String): TMemoryInputStream;
 begin
   if FIs64Bit then
     Result := ExtractSection64(Name)
@@ -608,7 +592,7 @@ begin
     Result := ExtractSection32(Name);
 end;
 
-function TELFBinaryReader.FindSymbolAddress(const Name: String): QWord;
+function TELFBinaryReader.FindSymbolAddress(const Name: String): UInt64;
 begin
   if FIs64Bit then
     Result := FindSymbolAddress64(Name)
@@ -617,36 +601,35 @@ begin
 end;
 
 { ELF64 section extraction }
-function TELFBinaryReader.ExtractSection64(const Name: String): TMemoryStream;
+function TELFBinaryReader.ExtractSection64(const Name: String): TMemoryInputStream;
 var
   Header: TElf64Header;
   SecHeader, StrSecHeader: TElf64SectionHeader;
   StrTable: array of Byte;
   SecName: String;
-  I: Integer;
-  Buf: array of Byte;
+  I: Int;
 begin
   Result := nil;
-  FStream.Position := 0;
-  FStream.ReadBuffer(Header, SizeOf(Header));
+  FStream.Seek(0, soBeginning);
+  ReadExact(FStream, @Header, SizeOf(Header));
 
   if (Header.e_shoff = 0) or (Header.e_shnum = 0) or
      (Header.e_shstrndx >= Header.e_shnum) then
     Exit;
 
   { Read section header string table }
-  FStream.Position := Header.e_shoff + (Header.e_shstrndx * Header.e_shentsize);
-  FStream.ReadBuffer(StrSecHeader, SizeOf(StrSecHeader));
+  FStream.Seek(Int64(Header.e_shoff) + (Header.e_shstrndx * Header.e_shentsize), soBeginning);
+  ReadExact(FStream, @StrSecHeader, SizeOf(StrSecHeader));
   SetLength(StrTable, StrSecHeader.sh_size);
-  FStream.Position := StrSecHeader.sh_offset;
-  FStream.ReadBuffer(StrTable[0], StrSecHeader.sh_size);
+  FStream.Seek(Int64(StrSecHeader.sh_offset), soBeginning);
+  ReadExact(FStream, @StrTable[0], Int(StrSecHeader.sh_size));
 
   for I := 0 to Header.e_shnum - 1 do
   begin
-    FStream.Position := Header.e_shoff + (I * Header.e_shentsize);
-    FStream.ReadBuffer(SecHeader, SizeOf(SecHeader));
+    FStream.Seek(Int64(Header.e_shoff) + (I * Header.e_shentsize), soBeginning);
+    ReadExact(FStream, @SecHeader, SizeOf(SecHeader));
 
-    if SecHeader.sh_name >= Cardinal(Length(StrTable)) then
+    if SecHeader.sh_name >= UInt32(Length(StrTable)) then
       Continue;
 
     SecName := ExtractNullTermString(StrTable, SecHeader.sh_name, Length(StrTable));
@@ -654,39 +637,35 @@ begin
     begin
       if SecHeader.sh_size = 0 then
         Exit;
-      Result := TMemoryStream.Create;
-      SetLength(Buf, SecHeader.sh_size);
-      FStream.Position := SecHeader.sh_offset;
-      FStream.ReadBuffer(Buf[0], SecHeader.sh_size);
-      Result.WriteBuffer(Buf[0], SecHeader.sh_size);
-      Result.Position := 0;
+      FStream.Seek(Int64(SecHeader.sh_offset), soBeginning);
+      Result := TMemoryInputStream.Create(ReadBytes(FStream, Int(SecHeader.sh_size)));
       Exit;
     end;
   end;
 end;
 
 { ELF64 symbol lookup }
-function TELFBinaryReader.FindSymbolAddress64(const Name: String): QWord;
+function TELFBinaryReader.FindSymbolAddress64(const Name: String): UInt64;
 var
   Header: TElf64Header;
   SecHeader, StrSecHeader: TElf64SectionHeader;
   SymEntry: TElf64Sym;
   StrTable: array of Byte;
-  I, J, NumSymbols: Integer;
+  I, J, NumSymbols: Int;
   SymName, UpperName: String;
 begin
   Result := 0;
   UpperName := UpperCase(Name);
-  FStream.Position := 0;
-  FStream.ReadBuffer(Header, SizeOf(Header));
+  FStream.Seek(0, soBeginning);
+  ReadExact(FStream, @Header, SizeOf(Header));
 
   if (Header.e_shoff = 0) or (Header.e_shnum = 0) then
     Exit;
 
   for I := 0 to Header.e_shnum - 1 do
   begin
-    FStream.Position := Header.e_shoff + (I * Header.e_shentsize);
-    FStream.ReadBuffer(SecHeader, SizeOf(SecHeader));
+    FStream.Seek(Int64(Header.e_shoff) + (I * Header.e_shentsize), soBeginning);
+    ReadExact(FStream, @SecHeader, SizeOf(SecHeader));
 
     if SecHeader.sh_type <> SHT_SYMTAB then
       Continue;
@@ -694,19 +673,19 @@ begin
     if SecHeader.sh_link >= Header.e_shnum then
       Exit;
 
-    FStream.Position := Header.e_shoff + (SecHeader.sh_link * Header.e_shentsize);
-    FStream.ReadBuffer(StrSecHeader, SizeOf(StrSecHeader));
+    FStream.Seek(Int64(Header.e_shoff) + (SecHeader.sh_link * Header.e_shentsize), soBeginning);
+    ReadExact(FStream, @StrSecHeader, SizeOf(StrSecHeader));
     SetLength(StrTable, StrSecHeader.sh_size);
-    FStream.Position := StrSecHeader.sh_offset;
-    FStream.ReadBuffer(StrTable[0], StrSecHeader.sh_size);
+    FStream.Seek(Int64(StrSecHeader.sh_offset), soBeginning);
+    ReadExact(FStream, @StrTable[0], Int(StrSecHeader.sh_size));
 
-    NumSymbols := SecHeader.sh_size div SizeOf(TElf64Sym);
+    NumSymbols := Int(SecHeader.sh_size div SizeOf(TElf64Sym));
     for J := 0 to NumSymbols - 1 do
     begin
-      FStream.Position := SecHeader.sh_offset + (J * SizeOf(TElf64Sym));
-      FStream.ReadBuffer(SymEntry, SizeOf(SymEntry));
+      FStream.Seek(Int64(SecHeader.sh_offset) + (J * SizeOf(TElf64Sym)), soBeginning);
+      ReadExact(FStream, @SymEntry, SizeOf(SymEntry));
 
-      if SymEntry.st_name >= Cardinal(Length(StrTable)) then
+      if SymEntry.st_name >= UInt32(Length(StrTable)) then
         Continue;
 
       SymName := ExtractNullTermString(StrTable, SymEntry.st_name, Length(StrTable));
@@ -721,35 +700,34 @@ begin
 end;
 
 { ELF32 section extraction }
-function TELFBinaryReader.ExtractSection32(const Name: String): TMemoryStream;
+function TELFBinaryReader.ExtractSection32(const Name: String): TMemoryInputStream;
 var
   Header: TElf32Header;
   SecHeader, StrSecHeader: TElf32SectionHeader;
   StrTable: array of Byte;
   SecName: String;
-  I: Integer;
-  Buf: array of Byte;
+  I: Int;
 begin
   Result := nil;
-  FStream.Position := 0;
-  FStream.ReadBuffer(Header, SizeOf(Header));
+  FStream.Seek(0, soBeginning);
+  ReadExact(FStream, @Header, SizeOf(Header));
 
   if (Header.e_shoff = 0) or (Header.e_shnum = 0) or
      (Header.e_shstrndx >= Header.e_shnum) then
     Exit;
 
-  FStream.Position := Header.e_shoff + (Header.e_shstrndx * Header.e_shentsize);
-  FStream.ReadBuffer(StrSecHeader, SizeOf(StrSecHeader));
+  FStream.Seek(Int64(Header.e_shoff) + (Header.e_shstrndx * Header.e_shentsize), soBeginning);
+  ReadExact(FStream, @StrSecHeader, SizeOf(StrSecHeader));
   SetLength(StrTable, StrSecHeader.sh_size);
-  FStream.Position := StrSecHeader.sh_offset;
-  FStream.ReadBuffer(StrTable[0], StrSecHeader.sh_size);
+  FStream.Seek(Int64(StrSecHeader.sh_offset), soBeginning);
+  ReadExact(FStream, @StrTable[0], Int(StrSecHeader.sh_size));
 
   for I := 0 to Header.e_shnum - 1 do
   begin
-    FStream.Position := Header.e_shoff + (I * Header.e_shentsize);
-    FStream.ReadBuffer(SecHeader, SizeOf(SecHeader));
+    FStream.Seek(Int64(Header.e_shoff) + (I * Header.e_shentsize), soBeginning);
+    ReadExact(FStream, @SecHeader, SizeOf(SecHeader));
 
-    if SecHeader.sh_name >= Cardinal(Length(StrTable)) then
+    if SecHeader.sh_name >= UInt32(Length(StrTable)) then
       Continue;
 
     SecName := ExtractNullTermString(StrTable, SecHeader.sh_name, Length(StrTable));
@@ -757,39 +735,35 @@ begin
     begin
       if SecHeader.sh_size = 0 then
         Exit;
-      Result := TMemoryStream.Create;
-      SetLength(Buf, SecHeader.sh_size);
-      FStream.Position := SecHeader.sh_offset;
-      FStream.ReadBuffer(Buf[0], SecHeader.sh_size);
-      Result.WriteBuffer(Buf[0], SecHeader.sh_size);
-      Result.Position := 0;
+      FStream.Seek(Int64(SecHeader.sh_offset), soBeginning);
+      Result := TMemoryInputStream.Create(ReadBytes(FStream, Int(SecHeader.sh_size)));
       Exit;
     end;
   end;
 end;
 
 { ELF32 symbol lookup }
-function TELFBinaryReader.FindSymbolAddress32(const Name: String): QWord;
+function TELFBinaryReader.FindSymbolAddress32(const Name: String): UInt64;
 var
   Header: TElf32Header;
   SecHeader, StrSecHeader: TElf32SectionHeader;
   SymEntry: TElf32Sym;
   StrTable: array of Byte;
-  I, J, NumSymbols: Integer;
+  I, J, NumSymbols: Int;
   SymName, UpperName: String;
 begin
   Result := 0;
   UpperName := UpperCase(Name);
-  FStream.Position := 0;
-  FStream.ReadBuffer(Header, SizeOf(Header));
+  FStream.Seek(0, soBeginning);
+  ReadExact(FStream, @Header, SizeOf(Header));
 
   if (Header.e_shoff = 0) or (Header.e_shnum = 0) then
     Exit;
 
   for I := 0 to Header.e_shnum - 1 do
   begin
-    FStream.Position := Header.e_shoff + (I * Header.e_shentsize);
-    FStream.ReadBuffer(SecHeader, SizeOf(SecHeader));
+    FStream.Seek(Int64(Header.e_shoff) + (I * Header.e_shentsize), soBeginning);
+    ReadExact(FStream, @SecHeader, SizeOf(SecHeader));
 
     if SecHeader.sh_type <> SHT_SYMTAB then
       Continue;
@@ -797,25 +771,25 @@ begin
     if SecHeader.sh_link >= Header.e_shnum then
       Exit;
 
-    FStream.Position := Header.e_shoff + (SecHeader.sh_link * Header.e_shentsize);
-    FStream.ReadBuffer(StrSecHeader, SizeOf(StrSecHeader));
+    FStream.Seek(Int64(Header.e_shoff) + (SecHeader.sh_link * Header.e_shentsize), soBeginning);
+    ReadExact(FStream, @StrSecHeader, SizeOf(StrSecHeader));
     SetLength(StrTable, StrSecHeader.sh_size);
-    FStream.Position := StrSecHeader.sh_offset;
-    FStream.ReadBuffer(StrTable[0], StrSecHeader.sh_size);
+    FStream.Seek(Int64(StrSecHeader.sh_offset), soBeginning);
+    ReadExact(FStream, @StrTable[0], Int(StrSecHeader.sh_size));
 
-    NumSymbols := SecHeader.sh_size div SizeOf(TElf32Sym);
+    NumSymbols := Int(SecHeader.sh_size div SizeOf(TElf32Sym));
     for J := 0 to NumSymbols - 1 do
     begin
-      FStream.Position := SecHeader.sh_offset + (J * SizeOf(TElf32Sym));
-      FStream.ReadBuffer(SymEntry, SizeOf(SymEntry));
+      FStream.Seek(Int64(SecHeader.sh_offset) + (J * SizeOf(TElf32Sym)), soBeginning);
+      ReadExact(FStream, @SymEntry, SizeOf(SymEntry));
 
-      if SymEntry.st_name >= Cardinal(Length(StrTable)) then
+      if SymEntry.st_name >= UInt32(Length(StrTable)) then
         Continue;
 
       SymName := ExtractNullTermString(StrTable, SymEntry.st_name, Length(StrTable));
       if UpperCase(SymName) = UpperName then
       begin
-        Result := QWord(SymEntry.st_value);
+        Result := UInt64(SymEntry.st_value);
         Exit;
       end;
     end;
@@ -830,74 +804,78 @@ end;
 
 constructor TPEBinaryReader.Create(const AFilePath: String);
 begin
-  inherited Create;
+  inherited Create();
   FFilePath := AFilePath;
-  FStream := TFileStream.Create(AFilePath, fmOpenRead or fmShareDenyNone);
-  if not ReadPEHeaders then
+  FStream := TFileInputStream.Create(AFilePath);
+  if not ReadPEHeaders() then
     raise Exception.Create('Invalid or unsupported PE binary: ' + AFilePath);
 end;
 
 destructor TPEBinaryReader.Destroy;
 begin
-  FStream.Free;
-  inherited Destroy;
+  FStream.Free();
+  inherited Destroy();
 end;
+
+type
+  { The MS-DOS stub header: only the magic and the PE header offset matter }
+  TPEDOSHeader = packed record
+    e_magic: UInt16;
+    e_padding: array[0..28] of UInt16;
+    e_lfanew: UInt32;
+  end;
 
 function TPEBinaryReader.ReadPEHeaders: Boolean;
 var
-  DOSHeader: packed record
-    e_magic: Word;
-    e_padding: array[0..28] of Word;
-    e_lfanew: Cardinal;
-  end;
-  PESig: Cardinal;
+  DOSHeader: TPEDOSHeader;
+  PESig: UInt32;
   COFFHeader: TPECOFFHeader;
-  OptMagic: Word;
+  OptMagic: UInt16;
 begin
   Result := False;
 
-  if FStream.Size < SizeOf(DOSHeader) then
+  if FStream.Size() < SizeOf(DOSHeader) then
     Exit;
 
   { Read DOS header to find PE signature offset }
-  FStream.Position := 0;
-  FStream.ReadBuffer(DOSHeader, SizeOf(DOSHeader));
+  FStream.Seek(0, soBeginning);
+  ReadExact(FStream, @DOSHeader, SizeOf(DOSHeader));
   if DOSHeader.e_magic <> $5A4D then  { 'MZ' }
     Exit;
 
-  if DOSHeader.e_lfanew + 4 > Cardinal(FStream.Size) then
+  if DOSHeader.e_lfanew + 4 > UInt32(FStream.Size()) then
     Exit;
 
   { Read PE signature }
-  FStream.Position := DOSHeader.e_lfanew;
-  FStream.ReadBuffer(PESig, 4);
+  FStream.Seek(Int64(DOSHeader.e_lfanew), soBeginning);
+  ReadExact(FStream, @PESig, 4);
   if PESig <> PE_SIGNATURE then
     Exit;
 
   { Read COFF header }
-  FStream.ReadBuffer(COFFHeader, SizeOf(COFFHeader));
+  ReadExact(FStream, @COFFHeader, SizeOf(COFFHeader));
   FMachine := COFFHeader.Machine;
   FNumberOfSections := COFFHeader.NumberOfSections;
 
   { Determine PE32 vs PE32+ from optional header magic }
   if COFFHeader.SizeOfOptionalHeader > 0 then
   begin
-    FStream.ReadBuffer(OptMagic, 2);
+    ReadExact(FStream, @OptMagic, 2);
     FIs64Bit := (OptMagic = PE_OPT_MAGIC_64);
     { Skip rest of optional header }
-    FStream.Position := FStream.Position - 2 + COFFHeader.SizeOfOptionalHeader;
+    FStream.Seek(FStream.Position() - 2 + COFFHeader.SizeOfOptionalHeader, soBeginning);
   end
   else
     FIs64Bit := False;
 
-  FSectionHeaderOffset := FStream.Position;
+  FSectionHeaderOffset := FStream.Position();
   Result := True;
 end;
 
 function TPEBinaryReader.FindSectionByName(const Name: String;
-  out Offset: QWord; out Size: QWord): Boolean;
+  out Offset: UInt64; out Size: UInt64): Boolean;
 var
-  I: Integer;
+  I: Int;
   SecHeader: TPESectionHeader;
   SecName: String;
 begin
@@ -907,8 +885,8 @@ begin
 
   for I := 0 to FNumberOfSections - 1 do
   begin
-    FStream.Position := FSectionHeaderOffset + (I * SizeOf(TPESectionHeader));
-    FStream.ReadBuffer(SecHeader, SizeOf(SecHeader));
+    FStream.Seek(Int64(FSectionHeaderOffset + (I * SizeOf(TPESectionHeader))), soBeginning);
+    ReadExact(FStream, @SecHeader, SizeOf(SecHeader));
 
     SecName := FixedCStringFromBytes(SecHeader.Name, 8);
     if SecName = Name then
@@ -921,10 +899,9 @@ begin
   end;
 end;
 
-function TPEBinaryReader.ExtractSection(const Name: String): TMemoryStream;
+function TPEBinaryReader.ExtractSection(const Name: String): TMemoryInputStream;
 var
-  Offset, Size: QWord;
-  Buf: array of Byte;
+  Offset, Size: UInt64;
 begin
   Result := nil;
   if not FindSectionByName(Name, Offset, Size) then
@@ -932,65 +909,53 @@ begin
   if Size = 0 then
     Exit;
 
-  Result := TMemoryStream.Create;
-  try
-    SetLength(Buf, Size);
-    FStream.Position := Offset;
-    FStream.ReadBuffer(Buf[0], Size);
-    Result.WriteBuffer(Buf[0], Size);
-    Result.Position := 0;
-  except
-    FreeAndNil(Result);
-  end;
+  FStream.Seek(Int64(Offset), soBeginning);
+  Result := TMemoryInputStream.Create(ReadBytes(FStream, Int(Size)));
 end;
 
-function TPEBinaryReader.FindSymbolAddress(const Name: String): QWord;
+function TPEBinaryReader.FindSymbolAddress(const Name: String): UInt64;
 var
-  DOSHeader: packed record
-    e_magic: Word;
-    e_padding: array[0..28] of Word;
-    e_lfanew: Cardinal;
-  end;
-  PESig: Cardinal;
+  DOSHeader: TPEDOSHeader;
+  PESig: UInt32;
   COFFHeader: TPECOFFHeader;
   SymEntry: TPECOFFSymbol;
-  StrTableOffset: QWord;
-  StrTableSize: Cardinal;
+  StrTableOffset: UInt64;
+  StrTableSize: UInt32;
   StrTable: array of Byte;
-  I: Integer;
+  I: Int;
   SymName, UpperName: String;
-  NameOffset: Cardinal;
+  NameOffset: UInt32;
 begin
   Result := 0;
   UpperName := UpperCase(Name);
 
-  FStream.Position := 0;
-  FStream.ReadBuffer(DOSHeader, SizeOf(DOSHeader));
+  FStream.Seek(0, soBeginning);
+  ReadExact(FStream, @DOSHeader, SizeOf(DOSHeader));
   if DOSHeader.e_magic <> $5A4D then
     Exit;
 
-  FStream.Position := DOSHeader.e_lfanew;
-  FStream.ReadBuffer(PESig, 4);
+  FStream.Seek(Int64(DOSHeader.e_lfanew), soBeginning);
+  ReadExact(FStream, @PESig, 4);
   if PESig <> PE_SIGNATURE then
     Exit;
 
-  FStream.ReadBuffer(COFFHeader, SizeOf(COFFHeader));
+  ReadExact(FStream, @COFFHeader, SizeOf(COFFHeader));
 
   if (COFFHeader.PointerToSymbolTable = 0) or (COFFHeader.NumberOfSymbols = 0) then
     Exit;
 
   { Read COFF string table (immediately follows symbol table) }
-  StrTableOffset := QWord(COFFHeader.PointerToSymbolTable) +
-                    QWord(COFFHeader.NumberOfSymbols) * SizeOf(TPECOFFSymbol);
-  if StrTableOffset + 4 <= QWord(FStream.Size) then
+  StrTableOffset := UInt64(COFFHeader.PointerToSymbolTable) +
+                    UInt64(COFFHeader.NumberOfSymbols) * SizeOf(TPECOFFSymbol);
+  if StrTableOffset + 4 <= UInt64(FStream.Size()) then
   begin
-    FStream.Position := StrTableOffset;
-    FStream.ReadBuffer(StrTableSize, 4);
-    if (StrTableSize > 4) and (StrTableOffset + StrTableSize <= QWord(FStream.Size)) then
+    FStream.Seek(Int64(StrTableOffset), soBeginning);
+    ReadExact(FStream, @StrTableSize, 4);
+    if (StrTableSize > 4) and (StrTableOffset + StrTableSize <= UInt64(FStream.Size())) then
     begin
       SetLength(StrTable, StrTableSize);
-      FStream.Position := StrTableOffset;
-      FStream.ReadBuffer(StrTable[0], StrTableSize);
+      FStream.Seek(Int64(StrTableOffset), soBeginning);
+      ReadExact(FStream, @StrTable[0], StrTableSize);
     end
     else
       SetLength(StrTable, 0);
@@ -1001,15 +966,15 @@ begin
   { Scan symbols }
   for I := 0 to COFFHeader.NumberOfSymbols - 1 do
   begin
-    FStream.Position := COFFHeader.PointerToSymbolTable + (I * SizeOf(TPECOFFSymbol));
-    FStream.ReadBuffer(SymEntry, SizeOf(SymEntry));
+    FStream.Seek(Int64(COFFHeader.PointerToSymbolTable) + (I * SizeOf(TPECOFFSymbol)), soBeginning);
+    ReadExact(FStream, @SymEntry, SizeOf(SymEntry));
 
     { COFF symbol name: if first 4 bytes are zero, bytes 4-7 are string table offset }
     if (SymEntry.Name[0] = 0) and (SymEntry.Name[1] = 0) and
        (SymEntry.Name[2] = 0) and (SymEntry.Name[3] = 0) then
     begin
-      NameOffset := PCardinal(@SymEntry.Name[4])^;
-      if (Length(StrTable) > 0) and (NameOffset < Cardinal(Length(StrTable))) then
+      NameOffset := PUInt32(@SymEntry.Name[4])^;
+      if (Length(StrTable) > 0) and (NameOffset < UInt32(Length(StrTable))) then
         SymName := ExtractNullTermString(StrTable, NameOffset, Length(StrTable))
       else
         Continue;
@@ -1019,7 +984,7 @@ begin
 
     if UpperCase(SymName) = UpperName then
     begin
-      Result := QWord(SymEntry.Value);
+      Result := UInt64(SymEntry.Value);
       Exit;
     end;
   end;
@@ -1052,49 +1017,49 @@ end;
 
 constructor TMachOBinaryReader.Create(const AFilePath: String);
 begin
-  inherited Create;
+  inherited Create();
   FFilePath := AFilePath;
   FBaseOffset := 0;
-  FStream := TFileStream.Create(AFilePath, fmOpenRead or fmShareDenyNone);
-  if not ReadMachOHeaders then
+  FStream := TFileInputStream.Create(AFilePath);
+  if not ReadMachOHeaders() then
     raise Exception.Create('Invalid or unsupported Mach-O binary: ' + AFilePath);
 end;
 
 destructor TMachOBinaryReader.Destroy;
 begin
-  FStream.Free;
-  inherited Destroy;
+  FStream.Free();
+  inherited Destroy();
 end;
 
-function TMachOBinaryReader.FindSliceForHost(out SliceOffset, SliceSize: QWord): Boolean;
+function TMachOBinaryReader.FindSliceForHost(out SliceOffset, SliceSize: UInt64): Boolean;
 var
   FatHdr: TFatHeader;
   FatEntry: TFatArch;
-  Magic: Cardinal;
-  I: Integer;
-  NArch: Cardinal;
+  Magic: UInt32;
+  I: Int;
+  NArch: UInt32;
   Swapped: Boolean;
 begin
   Result := False;
   SliceOffset := 0;
   SliceSize := 0;
 
-  FStream.Position := 0;
-  FStream.ReadBuffer(Magic, 4);
+  FStream.Seek(0, soBeginning);
+  ReadExact(FStream, @Magic, 4);
 
   if (Magic <> FAT_MAGIC) and (Magic <> FAT_CIGAM) then
   begin
     { Not a fat binary — the entire file is the Mach-O }
     SliceOffset := 0;
-    SliceSize := FStream.Size;
+    SliceSize := UInt64(FStream.Size());
     Result := True;
     Exit;
   end;
 
   Swapped := (Magic = FAT_CIGAM);
 
-  FStream.Position := 0;
-  FStream.ReadBuffer(FatHdr, SizeOf(FatHdr));
+  FStream.Seek(0, soBeginning);
+  ReadExact(FStream, @FatHdr, SizeOf(FatHdr));
   NArch := FatHdr.nfat_arch;
   if Swapped then
     NArch := SwapDWord(NArch);
@@ -1102,7 +1067,7 @@ begin
   { Prefer x86_64, then i386, then first entry }
   for I := 0 to NArch - 1 do
   begin
-    FStream.ReadBuffer(FatEntry, SizeOf(FatEntry));
+    ReadExact(FStream, @FatEntry, SizeOf(FatEntry));
     if Swapped then
     begin
       FatEntry.cputype := SwapDWord(FatEntry.cputype);
@@ -1110,7 +1075,7 @@ begin
       FatEntry.size := SwapDWord(FatEntry.size);
     end;
 
-    if FatEntry.cputype = Cardinal(CPU_TYPE_X86_64) then
+    if FatEntry.cputype = UInt32(CPU_TYPE_X86_64) then
     begin
       SliceOffset := FatEntry.offset;
       SliceSize := FatEntry.size;
@@ -1120,8 +1085,8 @@ begin
   end;
 
   { Fall back: take first slice }
-  FStream.Position := SizeOf(TFatHeader);
-  FStream.ReadBuffer(FatEntry, SizeOf(FatEntry));
+  FStream.Seek(Int64(SizeOf(TFatHeader)), soBeginning);
+  ReadExact(FStream, @FatEntry, SizeOf(FatEntry));
   if Swapped then
   begin
     FatEntry.offset := SwapDWord(FatEntry.offset);
@@ -1134,34 +1099,34 @@ end;
 
 function TMachOBinaryReader.ReadMachOHeaders: Boolean;
 var
-  Magic: Cardinal;
-  SliceOffset, SliceSize: QWord;
+  Magic: UInt32;
+  SliceOffset, SliceSize: UInt64;
 begin
   Result := False;
 
-  if FStream.Size < 4 then
+  if FStream.Size() < 4 then
     Exit;
 
   if not FindSliceForHost(SliceOffset, SliceSize) then
     Exit;
 
-  FBaseOffset := SliceOffset;
-  FStream.Position := FBaseOffset;
-  FStream.ReadBuffer(Magic, 4);
+  FBaseOffset := Int64(SliceOffset);
+  FStream.Seek(FBaseOffset, soBeginning);
+  ReadExact(FStream, @Magic, 4);
 
   case Magic of
     MH_MAGIC_64:
       begin
         FIs64Bit := True;
-        FStream.Position := FBaseOffset + 4;  { after magic, read cputype }
-        FStream.ReadBuffer(FCPUType, 4);
+        FStream.Seek(FBaseOffset + 4, soBeginning);  { after magic, read cputype }
+        ReadExact(FStream, @FCPUType, 4);
         Result := True;
       end;
     MH_MAGIC_32:
       begin
         FIs64Bit := False;
-        FStream.Position := FBaseOffset + 4;
-        FStream.ReadBuffer(FCPUType, 4);
+        FStream.Seek(FBaseOffset + 4, soBeginning);
+        ReadExact(FStream, @FCPUType, 4);
         Result := True;
       end;
   else
@@ -1170,7 +1135,7 @@ begin
 end;
 
 function TMachOBinaryReader.FindSection(const SegName, SectName: String;
-  out Offset: QWord; out Size: QWord): Boolean;
+  out Offset: UInt64; out Size: UInt64): Boolean;
 var
   Hdr32: TMachHeader32;
   Hdr64: TMachHeader64;
@@ -1179,42 +1144,42 @@ var
   Seg64: TSegmentCommand64;
   Sect32: TMachOSection32;
   Sect64: TMachOSection64;
-  NCmds: Cardinal;
+  NCmds: UInt32;
   CmdPos: Int64;
-  I, J: Integer;
+  I, J: Int;
   CurSegName, CurSectName: String;
 begin
   Result := False;
   Offset := 0;
   Size := 0;
 
-  FStream.Position := FBaseOffset;
+  FStream.Seek(FBaseOffset, soBeginning);
   if FIs64Bit then
   begin
-    FStream.ReadBuffer(Hdr64, SizeOf(Hdr64));
+    ReadExact(FStream, @Hdr64, SizeOf(Hdr64));
     NCmds := Hdr64.ncmds;
   end
   else
   begin
-    FStream.ReadBuffer(Hdr32, SizeOf(Hdr32));
+    ReadExact(FStream, @Hdr32, SizeOf(Hdr32));
     NCmds := Hdr32.ncmds;
   end;
 
   for I := 0 to NCmds - 1 do
   begin
-    CmdPos := FStream.Position;
-    FStream.ReadBuffer(LC, SizeOf(LC));
-    FStream.Position := CmdPos;  { rewind to read full command }
+    CmdPos := FStream.Position();
+    ReadExact(FStream, @LC, SizeOf(LC));
+    FStream.Seek(CmdPos, soBeginning);  { rewind to read full command }
 
     if FIs64Bit and (LC.cmd = LC_SEGMENT_64) then
     begin
-      FStream.ReadBuffer(Seg64, SizeOf(Seg64));
-      CurSegName := FixedCString(Seg64.segname, 16);
+      ReadExact(FStream, @Seg64, SizeOf(Seg64));
+      CurSegName := FixedCStringFromBytes(Seg64.segname, 16);
 
       for J := 0 to Seg64.nsects - 1 do
       begin
-        FStream.ReadBuffer(Sect64, SizeOf(Sect64));
-        CurSectName := FixedCString(Sect64.sectname, 16);
+        ReadExact(FStream, @Sect64, SizeOf(Sect64));
+        CurSectName := FixedCStringFromBytes(Sect64.sectname, 16);
 
         if ((SegName = '') or (CurSegName = SegName)) and
            (CurSectName = SectName) then
@@ -1228,13 +1193,13 @@ begin
     end
     else if (not FIs64Bit) and (LC.cmd = LC_SEGMENT) then
     begin
-      FStream.ReadBuffer(Seg32, SizeOf(Seg32));
-      CurSegName := FixedCString(Seg32.segname, 16);
+      ReadExact(FStream, @Seg32, SizeOf(Seg32));
+      CurSegName := FixedCStringFromBytes(Seg32.segname, 16);
 
       for J := 0 to Seg32.nsects - 1 do
       begin
-        FStream.ReadBuffer(Sect32, SizeOf(Sect32));
-        CurSectName := FixedCString(Sect32.sectname, 16);
+        ReadExact(FStream, @Sect32, SizeOf(Sect32));
+        CurSectName := FixedCStringFromBytes(Sect32.sectname, 16);
 
         if ((SegName = '') or (CurSegName = SegName)) and
            (CurSectName = SectName) then
@@ -1247,14 +1212,13 @@ begin
       end;
     end
     else
-      FStream.Position := CmdPos + LC.cmdsize;
+      FStream.Seek(CmdPos + LC.cmdsize, soBeginning);
   end;
 end;
 
-function TMachOBinaryReader.ExtractSection(const Name: String): TMemoryStream;
+function TMachOBinaryReader.ExtractSection(const Name: String): TMemoryInputStream;
 var
-  Offset, Size: QWord;
-  Buf: array of Byte;
+  Offset, Size: UInt64;
   SegName, SectName: String;
 begin
   Result := nil;
@@ -1264,14 +1228,14 @@ begin
     objects carry it in __DATA, but an executable may give it a segment of
     its own (e.g. __OPDF,__opdf).  An explicit 'segment,section' name
     matches only that segment. }
-  if (Length(Name) > 0) and (Name[1] = '.') then
+  if (Length(Name) > 0) and (Name[0] = Ord('.')) then
   begin
     SegName := '';
-    SectName := '__' + Copy(Name, 2, Length(Name) - 1);
+    SectName := '__' + Copy(Name, 1, Length(Name) - 1);
   end
-  else if Pos(',', Name) > 0 then
+  else if Pos(',', Name) >= 0 then
   begin
-    SegName := Copy(Name, 1, Pos(',', Name) - 1);
+    SegName := Copy(Name, 0, Pos(',', Name));
     SectName := Copy(Name, Pos(',', Name) + 1, Length(Name));
   end
   else
@@ -1285,27 +1249,19 @@ begin
   if Size = 0 then
     Exit;
 
-  Result := TMemoryStream.Create;
-  try
-    SetLength(Buf, Size);
-    FStream.Position := FBaseOffset + Int64(Offset);
-    FStream.ReadBuffer(Buf[0], Size);
-    Result.WriteBuffer(Buf[0], Size);
-    Result.Position := 0;
-  except
-    FreeAndNil(Result);
-  end;
+  FStream.Seek(FBaseOffset + Int64(Offset), soBeginning);
+  Result := TMemoryInputStream.Create(ReadBytes(FStream, Int(Size)));
 end;
 
-function TMachOBinaryReader.FindSymbolAddress(const Name: String): QWord;
+function TMachOBinaryReader.FindSymbolAddress(const Name: String): UInt64;
 var
   Hdr32: TMachHeader32;
   Hdr64: TMachHeader64;
   LC: TLoadCommand;
   SymCmd: TSymtabCommand;
-  NCmds: Cardinal;
+  NCmds: UInt32;
   CmdPos: Int64;
-  I, J: Integer;
+  I, J: Int;
   StrTable: array of Byte;
   NL64: TNList64;
   NL32: TNList32;
@@ -1314,49 +1270,49 @@ begin
   Result := 0;
   UpperName := UpperCase(Name);
 
-  FStream.Position := FBaseOffset;
+  FStream.Seek(FBaseOffset, soBeginning);
   if FIs64Bit then
   begin
-    FStream.ReadBuffer(Hdr64, SizeOf(Hdr64));
+    ReadExact(FStream, @Hdr64, SizeOf(Hdr64));
     NCmds := Hdr64.ncmds;
   end
   else
   begin
-    FStream.ReadBuffer(Hdr32, SizeOf(Hdr32));
+    ReadExact(FStream, @Hdr32, SizeOf(Hdr32));
     NCmds := Hdr32.ncmds;
   end;
 
   for I := 0 to NCmds - 1 do
   begin
-    CmdPos := FStream.Position;
-    FStream.ReadBuffer(LC, SizeOf(LC));
+    CmdPos := FStream.Position();
+    ReadExact(FStream, @LC, SizeOf(LC));
 
     if LC.cmd = LC_SYMTAB then
     begin
-      FStream.Position := CmdPos;
-      FStream.ReadBuffer(SymCmd, SizeOf(SymCmd));
+      FStream.Seek(CmdPos, soBeginning);
+      ReadExact(FStream, @SymCmd, SizeOf(SymCmd));
 
       { Read string table }
       SetLength(StrTable, SymCmd.strsize);
-      FStream.Position := FBaseOffset + SymCmd.stroff;
-      FStream.ReadBuffer(StrTable[0], SymCmd.strsize);
+      FStream.Seek(FBaseOffset + SymCmd.stroff, soBeginning);
+      ReadExact(FStream, @StrTable[0], Int(SymCmd.strsize));
 
       { Scan symbols }
       for J := 0 to SymCmd.nsyms - 1 do
       begin
-        FStream.Position := FBaseOffset + SymCmd.symoff;
+        FStream.Seek(FBaseOffset + SymCmd.symoff, soBeginning);
         if FIs64Bit then
         begin
-          FStream.Position := FBaseOffset + SymCmd.symoff + (J * SizeOf(TNList64));
-          FStream.ReadBuffer(NL64, SizeOf(NL64));
+          FStream.Seek(FBaseOffset + SymCmd.symoff + (J * SizeOf(TNList64)), soBeginning);
+          ReadExact(FStream, @NL64, SizeOf(NL64));
 
-          if NL64.n_strx >= Cardinal(Length(StrTable)) then
+          if NL64.n_strx >= UInt32(Length(StrTable)) then
             Continue;
 
           SymName := ExtractNullTermString(StrTable, NL64.n_strx, Length(StrTable));
           { Mach-O symbols have a leading underscore }
-          if (Length(SymName) > 0) and (SymName[1] = '_') then
-            Delete(SymName, 1, 1);
+          if (Length(SymName) > 0) and (SymName[0] = Ord('_')) then
+            Delete(SymName, 0, 1);
 
           if UpperCase(SymName) = UpperName then
           begin
@@ -1366,19 +1322,19 @@ begin
         end
         else
         begin
-          FStream.Position := FBaseOffset + SymCmd.symoff + (J * SizeOf(TNList32));
-          FStream.ReadBuffer(NL32, SizeOf(NL32));
+          FStream.Seek(FBaseOffset + SymCmd.symoff + (J * SizeOf(TNList32)), soBeginning);
+          ReadExact(FStream, @NL32, SizeOf(NL32));
 
-          if NL32.n_strx >= Cardinal(Length(StrTable)) then
+          if NL32.n_strx >= UInt32(Length(StrTable)) then
             Continue;
 
           SymName := ExtractNullTermString(StrTable, NL32.n_strx, Length(StrTable));
-          if (Length(SymName) > 0) and (SymName[1] = '_') then
-            Delete(SymName, 1, 1);
+          if (Length(SymName) > 0) and (SymName[0] = Ord('_')) then
+            Delete(SymName, 0, 1);
 
           if UpperCase(SymName) = UpperName then
           begin
-            Result := QWord(NL32.n_value);
+            Result := UInt64(NL32.n_value);
             Exit;
           end;
         end;
@@ -1386,7 +1342,7 @@ begin
       Exit;  { only process first LC_SYMTAB }
     end
     else
-      FStream.Position := CmdPos + LC.cmdsize;
+      FStream.Seek(CmdPos + LC.cmdsize, soBeginning);
   end;
 end;
 

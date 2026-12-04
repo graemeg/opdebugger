@@ -9,11 +9,11 @@
 }
 unit opdf_demangle;
 
-{$mode objfpc}{$H+}
-
 interface
 
 uses
+  Generics.Collections,
+  StrUtils,
   SysUtils;
 
 type
@@ -21,28 +21,28 @@ type
   TFPCDemangler = class
   public
     { Demangle an FPC symbol name }
-    class function Demangle(const MangledName: String): String;
+    static function Demangle(const MangledName: String): String;
 
     { Check if a name is FPC-mangled }
-    class function IsMangledName(const Name: String): Boolean;
+    static function IsMangledName(const Name: String): Boolean;
 
     { Extract just the variable/symbol name from mangled name }
-    class function ExtractSymbolName(const MangledName: String): String;
+    static function ExtractSymbolName(const MangledName: String): String;
 
     { Convert FPC uppercase identifier to mixed case }
-    class function ToMixedCase(const UpperName: String): String;
+    static function ToMixedCase(const UpperName: String): String;
 
     { Demangle a generic type name.
       FPC: TFOO$1$TBAR -> TFoo<TBar>, TFOO$2$TBAR$TBAZ -> TFoo<TBar, TBaz>
       Blaise: TFoo<TBar> passes through unchanged. }
-    class function DemangleGenericName(const TypeName: String): String;
+    static function DemangleGenericName(const TypeName: String): String;
   end;
 
 implementation
 
 { TFPCDemangler }
 
-class function TFPCDemangler.IsMangledName(const Name: String): Boolean;
+static function TFPCDemangler.IsMangledName(const Name: String): Boolean;
 begin
   // FPC mangled names typically start with patterns like:
   // U_$P$ - unit global variables
@@ -52,110 +52,69 @@ begin
   // INIT_$ - initialization records
   // IID_$ - interface IDs
   // RTTI_$ - RTTI information
-  Result := (Pos('U_$P$', Name) = 1) or
-            (Pos('U_$', Name) = 1) or
-            (Pos('TC_$P$', Name) = 1) or
-            (Pos('VMT_$', Name) = 1) or
-            (Pos('INIT_$', Name) = 1) or
-            (Pos('IID_$', Name) = 1) or
-            (Pos('IIDSTR_$', Name) = 1) or
-            (Pos('RTTI_$', Name) = 1);
+  Result := (Pos('U_$P$', Name) = 0) or
+            (Pos('U_$', Name) = 0) or
+            (Pos('TC_$P$', Name) = 0) or
+            (Pos('VMT_$', Name) = 0) or
+            (Pos('INIT_$', Name) = 0) or
+            (Pos('IID_$', Name) = 0) or
+            (Pos('IIDSTR_$', Name) = 0) or
+            (Pos('RTTI_$', Name) = 0);
 end;
 
-class function TFPCDemangler.ExtractSymbolName(const MangledName: String): String;
+static function TFPCDemangler.ExtractSymbolName(const MangledName: String): String;
+const
+  { Prefixes removed whole when there is no _$$_ separator }
+  Prefixes: array[0..5] of String = ('U_$', 'VMT_$', 'INIT_$', 'IIDSTR_$',
+    'IID_$', 'RTTI_$');
 var
-  Pos1, Pos2: Integer;
+  Sep, I: Int;
 begin
   Result := MangledName;
 
-  // Pattern: U_$P$MODULENAME_$$_SYMBOLNAME
-  // We want to extract SYMBOLNAME
-
-  // Find the _$$_ separator
-  Pos1 := Pos('_$$_', MangledName);
-  if Pos1 > 0 then
+  // Pattern: U_$P$MODULENAME_$$_SYMBOLNAME: everything after _$$_,
+  // without a trailing $indirect
+  Sep := Pos('_$$_', MangledName);
+  if Sep >= 0 then
   begin
-    // Extract everything after _$$_
-    Result := Copy(MangledName, Pos1 + 4, Length(MangledName));
-
-    // Check for $indirect suffix and remove it
-    if (Length(Result) > 9) and (Copy(Result, Length(Result) - 8, 9) = '$indirect') then
-      Result := Copy(Result, 1, Length(Result) - 9);
-
+    Result := Copy(MangledName, Sep + 4, Length(MangledName));
+    if (Length(Result) > 9) and EndsStr('$indirect', Result) then
+      Result := Copy(Result, 0, Length(Result) - 9);
     Exit;
   end;
 
-  // Pattern: U_$SYMBOLNAME (simpler form)
-  if Pos('U_$', MangledName) = 1 then
-  begin
-    Result := Copy(MangledName, 4, Length(MangledName));
-    Exit;
-  end;
-
-  // For other patterns (VMT_$, INIT_$, etc.), just remove the prefix
-  if Pos('VMT_$', MangledName) = 1 then
-  begin
-    Result := Copy(MangledName, 6, Length(MangledName));
-    Exit;
-  end;
-
-  if Pos('INIT_$', MangledName) = 1 then
-  begin
-    Result := Copy(MangledName, 7, Length(MangledName));
-    Exit;
-  end;
-
-  if Pos('IIDSTR_$', MangledName) = 1 then
-  begin
-    Result := Copy(MangledName, 9, Length(MangledName));
-    Exit;
-  end;
-
-  if Pos('IID_$', MangledName) = 1 then
-  begin
-    Result := Copy(MangledName, 6, Length(MangledName));
-    Exit;
-  end;
-
-  if Pos('RTTI_$', MangledName) = 1 then
-  begin
-    Result := Copy(MangledName, 7, Length(MangledName));
-    Exit;
-  end;
+  // Simpler forms (U_$NAME, VMT_$NAME, ...): remove the prefix
+  for I := 0 to High(Prefixes) do
+    if StartsStr(Prefixes[I], MangledName) then
+      Exit(Copy(MangledName, Length(Prefixes[I]), Length(MangledName)));
 end;
 
-class function TFPCDemangler.ToMixedCase(const UpperName: String): String;
+static function TFPCDemangler.ToMixedCase(const UpperName: String): String;
 var
-  I: Integer;
+  Lower: String;
+  I: Int;
   NextUpper: Boolean;
 begin
-  if UpperName = '' then
-    Exit('');
-
-  Result := LowerCase(UpperName);
-
-  // First character is uppercase
-  if Length(Result) > 0 then
-    Result[1] := UpCase(Result[1]);
-
-  // Convert to PascalCase (uppercase after underscores)
-  NextUpper := False;
-  for I := 1 to Length(Result) do
+  { The first character and each one after an underscore become upper
+    case, the rest lower case; the underscores are dropped. }
+  Result := '';
+  Lower := LowerCase(UpperName);
+  NextUpper := True;
+  for I := 0 to Length(Lower) - 1 do
   begin
-    if Result[I] = '_' then
+    if Lower[I] = Ord('_') then
       NextUpper := True
     else if NextUpper then
     begin
-      Result[I] := UpCase(Result[I]);
+      Result := Result + UpperCase(Copy(Lower, I, 1));
       NextUpper := False;
-    end;
+    end
+    else
+      Result := Result + Copy(Lower, I, 1);
   end;
-
-  // Remove underscores
-  Result := StringReplace(Result, '_', '', [rfReplaceAll]);
 end;
 
-class function TFPCDemangler.Demangle(const MangledName: String): String;
+static function TFPCDemangler.Demangle(const MangledName: String): String;
 var
   SymbolName: String;
 begin
@@ -174,11 +133,12 @@ begin
     Result := MangledName;
 end;
 
-class function TFPCDemangler.DemangleGenericName(const TypeName: String): String;
+static function TFPCDemangler.DemangleGenericName(const TypeName: String): String;
 var
-  DollarPos, ParamCountEnd, ParamCount: Integer;
-  BaseName, ParamSection, Param: String;
-  I, Start: Integer;
+  DollarPos, ParamCountEnd: Int;
+  BaseName, ParamSection: String;
+  Params: TList<String>;
+  I: Int;
   IsFirst: Boolean;
 begin
   Result := TypeName;
@@ -186,61 +146,48 @@ begin
     Exit;
 
   { Already in angle-bracket form (Blaise convention) — pass through }
-  if Pos('<', TypeName) > 0 then
+  if Pos('<', TypeName) >= 0 then
     Exit;
 
   { FPC pattern: BaseName$N$Param1$Param2...
     where N is the parameter count digit(s) }
   DollarPos := Pos('$', TypeName);
-  if DollarPos < 2 then
+  if DollarPos < 1 then
     Exit;
 
-  BaseName := Copy(TypeName, 1, DollarPos - 1);
+  BaseName := Copy(TypeName, 0, DollarPos);
 
   { Read parameter count (digits after first $) }
   ParamCountEnd := DollarPos + 1;
-  while (ParamCountEnd <= Length(TypeName)) and
-        (TypeName[ParamCountEnd] >= '0') and (TypeName[ParamCountEnd] <= '9') do
+  while (ParamCountEnd < Length(TypeName)) and
+        (TypeName[ParamCountEnd] >= Ord('0')) and
+        (TypeName[ParamCountEnd] <= Ord('9')) do
     Inc(ParamCountEnd);
 
   if ParamCountEnd = DollarPos + 1 then
     Exit; { No digits after $ — not a generic pattern }
 
   { Verify the digit(s) are followed by $ }
-  if (ParamCountEnd > Length(TypeName)) or (TypeName[ParamCountEnd] <> '$') then
+  if (ParamCountEnd >= Length(TypeName)) or
+     (TypeName[ParamCountEnd] <> Ord('$')) then
     Exit;
 
   ParamSection := Copy(TypeName, ParamCountEnd + 1, Length(TypeName));
   if ParamSection = '' then
     Exit;
 
-  { Split parameters by $ }
+  { The parameters are separated by $; empty ones are skipped }
+  Params := SplitChar(ParamSection, Ord('$'));
   Result := ToMixedCase(BaseName) + '<';
   IsFirst := True;
-  Start := 1;
-  for I := 1 to Length(ParamSection) do
-  begin
-    if ParamSection[I] = '$' then
+  for I := 0 to Params.Count - 1 do
+    if Params[I] <> '' then
     begin
-      Param := Copy(ParamSection, Start, I - Start);
-      if Param <> '' then
-      begin
-        if not IsFirst then
-          Result := Result + ', ';
-        Result := Result + ToMixedCase(Param);
-        IsFirst := False;
-      end;
-      Start := I + 1;
+      if not IsFirst then
+        Result := Result + ', ';
+      Result := Result + ToMixedCase(Params[I]);
+      IsFirst := False;
     end;
-  end;
-  { Last parameter (no trailing $) }
-  Param := Copy(ParamSection, Start, Length(ParamSection) - Start + 1);
-  if Param <> '' then
-  begin
-    if not IsFirst then
-      Result := Result + ', ';
-    Result := Result + ToMixedCase(Param);
-  end;
   Result := Result + '>';
 end;
 

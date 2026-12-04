@@ -9,8 +9,6 @@
 }
 unit opdf_types;
 
-{$mode objfpc}{$H+}
-
 interface
 
 uses
@@ -60,15 +58,22 @@ type
     archPowerPC64 = 6   // 64-bit PowerPC
   );
 
+  { A byte buffer, as SysUtils.TBytes in FPC (Blaise's SysUtils has none). }
+  TBytes = array of Byte;
+
+  { A 16-byte GUID as raw bytes: the build ID and an interface's GUID.
+    Nothing reads its fields, only its bytes. }
+  TOPDFGuid = array[0..15] of Byte;
+
   { OPDF File Header - 32 bytes total }
   TOPDFHeader = packed record
-    Magic: array[0..3] of Char;  // 'OPDF' (4 bytes)
-    Version: Word;               // Format version (2 bytes)
-    BuildID: TGUID;              // UUID linking binary to debug info (16 bytes)
+    Magic: array[0..3] of Byte;  // 'OPDF' (4 bytes): HasOPDFMagic, SetOPDFMagic
+    Version: UInt16;               // Format version (2 bytes)
+    BuildID: TOPDFGuid;              // UUID linking binary to debug info (16 bytes)
     TargetArch: Byte;            // Architecture ID (1 byte)
     PointerSize: Byte;           // Pointer size in bytes: 4 or 8 (1 byte)
-    TotalRecords: Cardinal;      // Number of debug records (4 bytes)
-    Flags: Cardinal;             // Bit flags — see OPDF_FLAG_* (4 bytes)
+    TotalRecords: UInt32;      // Number of debug records (4 bytes)
+    Flags: UInt32;             // Bit flags — see OPDF_FLAG_* (4 bytes)
   end;
 
   { Record types }
@@ -125,14 +130,14 @@ type
   { Generic Record Header - 5 bytes }
   TOPDFRecordHeader = packed record
     RecType: Byte;      // Record type identifier (1 byte)
-    RecSize: Cardinal;  // Payload size in bytes (4 bytes)
+    RecSize: UInt32;  // Payload size in bytes (4 bytes)
   end;
 
   { Type ID - 4 bytes (supports 4 billion types) }
-  TTypeID = Cardinal;
+  TTypeID = UInt32;
 
   { Name Length - 2 bytes (supports 65K character names) }
-  TNameLen = Word;
+  TNameLen = UInt16;
 
   { Primitive SubKind — semantic classification within recPrimitive }
   TOPDFPrimitiveSubKind = (
@@ -157,7 +162,7 @@ type
   { Global Variable Symbol }
   TDefGlobalVar = packed record
     TypeID: TTypeID;        // 4 bytes
-    Address: QWord;         // 8 bytes (absolute memory address)
+    Address: UInt64;         // 8 bytes (absolute memory address)
     NameLen: TNameLen;      // 2 bytes
     // Followed by Name (NameLen bytes)
   end;
@@ -177,10 +182,10 @@ type
     hardcode FPC's AnsiString header layout. }
   TDefAnsiString = packed record
     TypeID: TTypeID;            // 4 bytes
-    LengthOffset: SmallInt;     // 2 bytes - offset to Length field
-    RefCountOffset: SmallInt;   // 2 bytes - offset to RefCount field
-    CodePageOffset: SmallInt;   // 2 bytes - offset to CodePage field
-    ElementSizeOffset: SmallInt;// 2 bytes - offset to ElementSize field
+    LengthOffset: Int16;     // 2 bytes - offset to Length field
+    RefCountOffset: Int16;   // 2 bytes - offset to RefCount field
+    CodePageOffset: Int16;   // 2 bytes - offset to CodePage field
+    ElementSizeOffset: Int16;// 2 bytes - offset to ElementSize field
     NameLen: TNameLen;          // 2 bytes
     // Followed by Name (NameLen bytes)
   end;
@@ -192,10 +197,10 @@ type
     for the target. }
   TDefUnicodeString = packed record
     TypeID: TTypeID;            // 4 bytes
-    LengthOffset: SmallInt;     // 2 bytes - offset to Length field
-    RefCountOffset: SmallInt;   // 2 bytes - offset to RefCount field
-    CodePageOffset: SmallInt;   // 2 bytes - offset to CodePage field
-    ElementSizeOffset: SmallInt;// 2 bytes - offset to ElementSize field
+    LengthOffset: Int16;     // 2 bytes - offset to Length field
+    RefCountOffset: Int16;   // 2 bytes - offset to RefCount field
+    CodePageOffset: Int16;   // 2 bytes - offset to CodePage field
+    ElementSizeOffset: Int16;// 2 bytes - offset to ElementSize field
     NameLen: TNameLen;          // 2 bytes
     // Followed by Name (NameLen bytes)
   end;
@@ -207,9 +212,9 @@ type
     Encoding is always UTF-8; there is no code-page or element-size field. }
   TDefUtf8String = packed record
     TypeID:         TTypeID;   // 4 bytes
-    RefCountOffset: SmallInt;  // 2 bytes — signed offset from data_ptr to RefCount (e.g. -12)
-    LengthOffset:   SmallInt;  // 2 bytes — signed offset from data_ptr to Length  (e.g. -8)
-    CapacityOffset: SmallInt;  // 2 bytes — signed offset from data_ptr to Capacity (e.g. -4)
+    RefCountOffset: Int16;  // 2 bytes — signed offset from data_ptr to RefCount (e.g. -12)
+    LengthOffset:   Int16;  // 2 bytes — signed offset from data_ptr to Length  (e.g. -8)
+    CapacityOffset: Int16;  // 2 bytes — signed offset from data_ptr to Capacity (e.g. -4)
     NameLen:        TNameLen;  // 2 bytes
     // Followed by: Name (NameLen bytes)
   end;
@@ -226,7 +231,7 @@ type
   { Record/Class Field Descriptor }
   TFieldDescriptor = packed record
     FieldTypeID: TTypeID;   // 4 bytes
-    Offset: Cardinal;       // 4 bytes (byte offset in structure)
+    Offset: UInt32;       // 4 bytes (byte offset in structure)
     NameLen: TNameLen;      // 2 bytes
     // Followed by Name (NameLen bytes)
   end;
@@ -248,8 +253,8 @@ type
   { Record Type Definition }
   TDefRecord = packed record
     TypeID: TTypeID;        // 4 bytes
-    FieldCount: Cardinal;   // 4 bytes
-    TotalSize: Cardinal;    // 4 bytes (total size in bytes)
+    FieldCount: UInt32;   // 4 bytes
+    TotalSize: UInt32;    // 4 bytes (total size in bytes)
     NameLen: TNameLen;      // 2 bytes
     // Followed by Name (NameLen bytes)
     // Followed by FieldCount × TFieldDescriptor
@@ -259,9 +264,9 @@ type
   TDefClass = packed record
     TypeID: TTypeID;        // 4 bytes
     ParentTypeID: TTypeID;  // 4 bytes (0 if TObject)
-    VMTAddress: QWord;      // 8 bytes (Virtual Method Table address)
-    InstanceSize: Cardinal; // 4 bytes (size of instance)
-    FieldCount: Cardinal;   // 4 bytes
+    VMTAddress: UInt64;      // 8 bytes (Virtual Method Table address)
+    InstanceSize: UInt32; // 4 bytes (size of instance)
+    FieldCount: UInt32;   // 4 bytes
     NameLen: TNameLen;      // 2 bytes
     // Followed by Name (NameLen bytes)
     // Followed by FieldCount × TFieldDescriptor
@@ -280,8 +285,8 @@ type
     PropertyTypeID: TTypeID;  // 4 bytes (property data type)
     ReadType: Byte;           // 1 byte (TPropertyAccessType)
     WriteType: Byte;          // 1 byte (TPropertyAccessType)
-    ReadAddr: QWord;          // 8 bytes (field offset or method address)
-    WriteAddr: QWord;         // 8 bytes (field offset or method address)
+    ReadAddr: UInt64;          // 8 bytes (field offset or method address)
+    WriteAddr: UInt64;         // 8 bytes (field offset or method address)
     ReadMethodNameLen: TNameLen;  // 2 bytes (0 if not method-backed)
     WriteMethodNameLen: TNameLen; // 2 bytes (0 if not method-backed)
     NameLen: TNameLen;        // 2 bytes
@@ -290,12 +295,12 @@ type
 
   { Method/Function Definition }
   TDefMethod = packed record
-    MethodID: Cardinal;       // 4 bytes (unique method ID)
+    MethodID: UInt32;       // 4 bytes (unique method ID)
     ClassTypeID: TTypeID;     // 4 bytes (0 for standalone function)
     ReturnTypeID: TTypeID;    // 4 bytes (0 for procedure)
     ParamCount: Byte;         // 1 byte (number of parameters)
     IsVirtual: Byte;          // 1 byte (1 if virtual method)
-    Address: QWord;           // 8 bytes (entry point address)
+    Address: UInt64;           // 8 bytes (entry point address)
     NameLen: TNameLen;        // 2 bytes
     // Followed by Name (NameLen bytes)
     // Followed by parameter descriptors
@@ -304,9 +309,9 @@ type
   { Local Variable Definition }
   TDefLocalVar = packed record
     TypeID: TTypeID;          // 4 bytes
-    ScopeID: Cardinal;        // 4 bytes (function/block scope)
+    ScopeID: UInt32;        // 4 bytes (function/block scope)
     LocationExpr: Byte;       // 1 byte (location expression type)
-    DeclIndex: Word;          // 2 bytes (declaration order in parent scope)
+    DeclIndex: UInt16;          // 2 bytes (declaration order in parent scope)
     NameLen: TNameLen;        // 2 bytes
     // Followed by LocationData (LongInt, 4 bytes: stack offset, register, ...)
     // and, for LocationExpr=5 (open array), CompanionData (LongInt, 4 bytes)
@@ -325,19 +330,19 @@ type
 
   { Source Line Information - Maps source code locations to machine addresses }
   TDefLineInfo = packed record
-    Address: QWord;           // 8 bytes (machine code address)
-    LineNumber: Cardinal;     // 4 bytes (line number in source file)
-    ColumnNumber: Word;       // 2 bytes (column number, 0 if unknown)
+    Address: UInt64;           // 8 bytes (machine code address)
+    LineNumber: UInt32;     // 4 bytes (line number in source file)
+    ColumnNumber: UInt16;       // 2 bytes (column number, 0 if unknown)
     FileNameLen: TNameLen;    // 2 bytes (length of source file name)
     // Followed by FileName (FileNameLen bytes)
   end;
 
   { Function Scope Definition }
   TDefFunctionScope = packed record
-    ScopeID: Cardinal;        // 4 bytes (function's low_pc)
-    LowPC: QWord;             // 8 bytes (function start address)
-    HighPC: QWord;            // 8 bytes (function end address)
-    DeclIndex: Word;          // 2 bytes (declaration order in parent scope)
+    ScopeID: UInt32;        // 4 bytes (function's low_pc)
+    LowPC: UInt64;             // 8 bytes (function start address)
+    HighPC: UInt64;            // 8 bytes (function end address)
+    DeclIndex: UInt16;          // 2 bytes (declaration order in parent scope)
     NameLen: TNameLen;        // 2 bytes (length of function name)
     // Followed by Name (NameLen bytes)
   end;
@@ -346,7 +351,7 @@ type
   TDefEnum = packed record
     TypeID: TTypeID;          // 4 bytes
     SizeInBytes: Byte;        // 1 byte (storage size: 1, 2, or 4)
-    MemberCount: Cardinal;    // 4 bytes
+    MemberCount: UInt32;    // 4 bytes
     NameLen: TNameLen;        // 2 bytes
     // Followed by Name (NameLen bytes)
     // Followed by MemberCount × TEnumMember
@@ -371,8 +376,8 @@ type
     TypeID: TTypeID;          // 4 bytes
     ParentTypeID: TTypeID;    // 4 bytes (parent interface, 0 if root)
     IntfType: Byte;           // 1 byte (TInterfaceType)
-    GUID: TGUID;              // 16 bytes (zeroed for CORBA)
-    MethodCount: Cardinal;    // 4 bytes
+    GUID: TOPDFGuid;              // 16 bytes (zeroed for CORBA)
+    MethodCount: UInt32;    // 4 bytes
     NameLen: TNameLen;        // 2 bytes
     // Followed by Name (NameLen bytes)
     // Followed by MethodCount × TInterfaceMethodDescriptor
@@ -393,7 +398,7 @@ type
     SizeInBytes: Byte;      // 1 byte - storage size: 1, 2, 4 (small set,
                             //   bit 0 = LowerBound) or 32 (big set,
                             //   bit N = raw ordinal N)
-    LowerBound: LongInt;    // 4 bytes - lowest valid ordinal value (setlow);
+    LowerBound: Int32;    // 4 bytes - lowest valid ordinal value (setlow);
                             //   used as bit-0 anchor for small sets and as
                             //   metadata only for big sets
     NameLen: TNameLen;      // 2 bytes
@@ -402,14 +407,14 @@ type
 
   { Unit Directory Entry }
   TUnitEntry = packed record
-    DataSize: Cardinal;     // byte size of this unit's records
-    NameLen: Word;          // length of unit name
+    DataSize: UInt32;     // byte size of this unit's records
+    NameLen: UInt16;          // length of unit name
     // Followed by Name (NameLen bytes)
   end;
 
   { Unit Directory Definition }
   TDefUnitDirectory = packed record
-    UnitCount: Word;        // number of units in directory
+    UnitCount: UInt16;        // number of units in directory
     // Followed by UnitCount x TUnitEntry (each with trailing name)
   end;
 
@@ -417,7 +422,7 @@ type
   TDefConstant = packed record
     TypeID: TTypeID;      // 4 bytes (type of the constant, 0 if untyped)
     ConstKind: Byte;      // 1 byte (TConstantKind)
-    ValueLen: Cardinal;   // 4 bytes (byte length of value data)
+    ValueLen: UInt32;   // 4 bytes (byte length of value data)
     NameLen: TNameLen;    // 2 bytes (byte length of name)
     // Followed by ValueLen bytes of value data
     // Followed by NameLen bytes of name
@@ -427,7 +432,7 @@ type
   TDefClassVar = packed record
     ClassTypeID: TTypeID;   // 4 bytes — owning class type
     VarTypeID:   TTypeID;   // 4 bytes — variable type
-    Address:     QWord;     // 8 bytes (absolute address, resolved by linker)
+    Address:     UInt64;     // 8 bytes (absolute address, resolved by linker)
     NameLen:     TNameLen;  // 2 bytes
     // Followed by Name (NameLen bytes)
   end;
@@ -437,7 +442,7 @@ type
     ClassTypeID: TTypeID;   // 4 bytes — owning class type
     TypeID:      TTypeID;   // 4 bytes — constant's type (0 if untyped)
     ConstKind:   Byte;      // 1 byte (TConstantKind)
-    ValueLen:    Cardinal;  // 4 bytes (byte length of value data)
+    ValueLen:    UInt32;  // 4 bytes (byte length of value data)
     NameLen:     TNameLen;  // 2 bytes
     // Followed by ValueLen bytes of value data
     // Followed by NameLen bytes of name
@@ -455,9 +460,9 @@ type
     Each rule defines how to recover a register/address from a given
     code offset within the function. }
   TUnwindRule = packed record
-    CodeOffset: Cardinal;   // 4 bytes — byte offset from function LowPC
+    CodeOffset: UInt32;   // 4 bytes — byte offset from function LowPC
     RuleKind: Byte;         // 1 byte (TUnwindRuleKind)
-    Operand: SmallInt;      // 2 bytes — signed offset operand
+    Operand: Int16;      // 2 bytes — signed offset operand
   end;
 
   { Unwind Info Definition (recUnwindInfo = 24)
@@ -465,9 +470,9 @@ type
     with a sequence of rules for recovering the caller's frame at any
     instruction within the function. }
   TDefUnwindInfo = packed record
-    LowPC: QWord;           // 8 bytes — function start address
-    HighPC: QWord;           // 8 bytes — function end address (exclusive)
-    RuleCount: Word;         // 2 bytes — number of TUnwindRule entries
+    LowPC: UInt64;           // 8 bytes — function start address
+    HighPC: UInt64;           // 8 bytes — function end address (exclusive)
+    RuleCount: UInt16;         // 2 bytes — number of TUnwindRule entries
     // Followed by RuleCount × TUnwindRule (7 bytes each)
   end;
 
@@ -479,7 +484,7 @@ type
     the same ASLR/PIE slide as every other OPDF address. }
   TDefRuntimeHelper = packed record
     Kind: Byte;     // 1 byte — TRuntimeHelperKind
-    Address: QWord; // 8 bytes — link-time entry-point address
+    Address: UInt64; // 8 bytes — link-time entry-point address
   end;
 
   TEnumMemberArray = array of TEnumMember;
@@ -492,6 +497,11 @@ function ArchToString(Arch: TTargetArch): String;
 
 { Get record type name as string }
 function RecordTypeToString(RecType: TOPDFRecordType): String;
+
+{ True when Header.Magic holds OPDF_MAGIC. }
+function HasOPDFMagic(const Header: TOPDFHeader): Boolean;
+{ Store OPDF_MAGIC in Header.Magic. }
+procedure SetOPDFMagic(var Header: TOPDFHeader);
 
 { Validate OPDF header }
 function IsValidOPDFHeader(const Header: TOPDFHeader): Boolean;
@@ -545,6 +555,24 @@ begin
   end;
 end;
 
+function HasOPDFMagic(const Header: TOPDFHeader): Boolean;
+var
+  I: Int;
+begin
+  Result := True;
+  for I := 0 to 3 do
+    if Header.Magic[I] <> OrdAt(OPDF_MAGIC, I) then
+      Result := False;
+end;
+
+procedure SetOPDFMagic(var Header: TOPDFHeader);
+var
+  I: Int;
+begin
+  for I := 0 to 3 do
+    Header.Magic[I] := OrdAt(OPDF_MAGIC, I);
+end;
+
 function IsValidOPDFHeader(const Header: TOPDFHeader): Boolean;
 begin
   Result := OPDFHeaderProblem(Header) = '';
@@ -552,7 +580,7 @@ end;
 
 function OPDFHeaderProblem(const Header: TOPDFHeader): String;
 begin
-  if Header.Magic <> OPDF_MAGIC then
+  if not HasOPDFMagic(Header) then
     Result := 'not OPDF debug information'
   else if Header.Version < OPDF_VERSION then
     Result := Format('the debug information is OPDF version %d, but this pdr ' +
