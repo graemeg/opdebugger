@@ -26,6 +26,20 @@ type
     Active: Boolean;
   end;
 
+  { One traced thread (LWP).  Linux ptrace traces threads, not processes:
+    a stop pauses only the thread that trapped, so the adapter keeps every
+    thread of the program here and stops and resumes them together. }
+  TLinuxThreadInfo = record
+    Tid: TPid;
+    Running: Boolean;     // resumed, and no stop of it collected since
+    StopSent: Boolean;    // a SIGSTOP we sent (or a new thread's first stop) is still to arrive
+    NeedsSetup: Boolean;  // new thread: give it the watchpoint registers at its first stop
+    PendingSig: Integer;  // signal to deliver when it is next resumed
+    HasEvent: Boolean;    // a stop to report, collected while stopping the others
+    EventStatus: cInt;
+    EventDR6: QWord;
+  end;
+
   { Watchpoint slot info }
   TWatchSlotInfo = record
     Address: QWord;
@@ -36,7 +50,10 @@ type
   { Linux ptrace implementation of IProcessController }
   TLinuxPtraceAdapter = class(TInterfacedObject, IProcessController)
   private
-    FPID: Integer;
+    FPID: Integer;              // the process (thread group, = its main thread)
+    FTid: TPid;                 // the current thread: registers, steps and resumes act on it
+    FThreads: array of TLinuxThreadInfo;
+    FDR7: QWord;                // DR7 as every thread carries it (watchpoints are per thread)
     FAttached: Boolean;
     FBreakpoints: array of TBreakpointInfo;
     FLastBreakpointAddr: QWord;  // Address of last breakpoint hit (before handling)
@@ -55,6 +72,23 @@ type
     function FindBreakpoint(Address: QWord): Integer;
     function GetOriginalData(Address: QWord): cLong;
     function HandleBreakpointHit: Boolean;
+
+    { Threads }
+    function ThreadIndex(ATid: TPid): Integer;
+    function AddThread(ATid: TPid; ARunning: Boolean): Integer;
+    procedure RemoveThread(ATid: TPid);
+    procedure ProcessGone;
+    procedure SetupThread(Idx: Integer);
+    function WriteDebugRegisterTo(ATid: TPid; RegIndex: Integer; Value: QWord): Boolean;
+    function WriteDebugRegisterAll(RegIndex: Integer; Value: QWord): Boolean;
+    function WaitAny(out Status: cInt): TPid;
+    function WaitThread(ATid: TPid; out Status: cInt): TPid;
+    procedure NoteClone(AParent: TPid);
+    procedure CollectStop(Idx: Integer; Status: cInt);
+    procedure FlushStopSignal(Idx: Integer);
+    procedure StopOtherThreads;
+    procedure ResumeAllThreads;
+    function ReportStop(Sig: Integer; DR6: QWord): Boolean;
     { Resuming from a breakpoint: when the program counter is on an active
       breakpoint, run the instruction under it (restore, single-step,
       re-insert).  Stepped says whether it did; Status is the wait status of
@@ -145,6 +179,16 @@ const
   PTRACE_GETSIGINFO = $4202;
   PTRACE_SETSIGINFO = $4203;
 
+  { ptrace options and events }
+  PTRACE_O_TRACECLONE = $8;
+  PTRACE_EVENT_CLONE = 3;
+
+  { waitpid: wait for every child, threads (clone children) included }
+  WAIT_ALL = $40000000;  // __WALL
+
+  { Offset of u_debugreg[0] in struct user (x86_64 Linux) }
+  DR_OFFSET_BASE = 848;
+
   { Signal numbers }
   SIGHUP    = 1;
   SIGINT    = 2;
@@ -169,6 +213,9 @@ function ptrace(request: cInt; pid: TPid; addr: Pointer; data: Pointer): cLong; 
 { C errno — ptrace is linked from libc, so it sets the C errno, not FPC's internal one }
 function __errno_location: PLongInt; cdecl; external 'c' name '__errno_location';
 
+{ Signal one thread of a thread group }
+function c_tgkill(tgid, tid: TPid; sig: cInt): cInt; cdecl; external 'c' name 'tgkill';
+
 { External setpgid function }
 function c_setpgid(pid: TPid; pgid: TPid): cInt; cdecl; external 'c' name 'setpgid';
 
@@ -179,9 +226,9 @@ var
 
 procedure HandleSIGINT(Sig: cInt); cdecl;
 begin
+  gUserInterrupted := True;
   if gWaitingPID > 0 then
     FpKill(gWaitingPID, SIGSTOP);
-  gUserInterrupted := True;
 end;
 
 { TLinuxPtraceAdapter }
@@ -350,6 +397,13 @@ begin
 
     FPID := ChildPID;
     FAttached := True;
+    { Trace every thread the program creates: each is attached as it is
+      cloned and starts with a SIGSTOP. }
+    if ptrace(PTRACE_SETOPTIONS, ChildPID, nil, Pointer(PtrUInt(PTRACE_O_TRACECLONE))) = -1 then
+      WriteLn(StdErr, '[WARN] Failed to trace new threads: ', SysErrorMessage(fpgeterrno));
+    SetLength(FThreads, 0);
+    AddThread(ChildPID, False);
+    FTid := ChildPID;
 
     if gVerbose then
     begin
@@ -363,6 +417,9 @@ end;
 function TLinuxPtraceAdapter.Attach(PID: Integer): Boolean;
 var
   Status: cInt;
+  SR: TSearchRec;
+  Tid: TPid;
+  Added: Boolean;
 begin
   Result := False;
 
@@ -373,21 +430,49 @@ begin
   end;
 
   FPID := PID;
+  FTid := PID;
+  SetLength(FThreads, 0);
 
-  // Attach to the process
-  if ptrace(PTRACE_ATTACH, FPID, nil, nil) = -1 then
-  begin
-    WriteLn(StdErr, '[ERROR] Failed to attach to process ', PID, ': ', SysErrorMessage(fpgeterrno));
-    FPID := -1;
-    Exit;
-  end;
+  { Linux ptrace attaches one thread at a time: attach every thread in
+    /proc/<pid>/task, and scan again until no new one has appeared. }
+  repeat
+    Added := False;
+    if FindFirst('/proc/' + IntToStr(PID) + '/task/*', faDirectory, SR) = 0 then
+    begin
+      repeat
+        Tid := StrToIntDef(SR.Name, -1);
+        if (Tid > 0) and (ThreadIndex(Tid) < 0) then
+        begin
+          if ptrace(PTRACE_ATTACH, Tid, nil, nil) = -1 then
+          begin
+            if Tid = PID then
+            begin
+              WriteLn(StdErr, '[ERROR] Failed to attach to process ', PID, ': ',
+                      SysErrorMessage(fpgeterrno));
+              FindClose(SR);
+              FPID := -1;
+              FTid := -1;
+              Exit;
+            end;
+            System.Continue;  { the thread ended meanwhile }
+          end;
+          if FpWaitPid(Tid, @Status, WAIT_ALL) = -1 then
+            System.Continue;
+          ptrace(PTRACE_SETOPTIONS, Tid, nil, Pointer(PtrUInt(PTRACE_O_TRACECLONE)));
+          AddThread(Tid, False);
+          Added := True;
+        end;
+      until FindNext(SR) <> 0;
+      FindClose(SR);
+    end;
+  until not Added;
 
-  // Wait for the process to stop
-  if FpWaitPid(FPID, @Status, 0) = -1 then
+  if ThreadIndex(PID) < 0 then
   begin
-    WriteLn(StdErr, '[ERROR] Failed to wait for process: ', SysErrorMessage(fpgeterrno));
-    ptrace(PTRACE_DETACH, FPID, nil, nil);
-    FPID := -1;
+    WriteLn(StdErr, '[ERROR] Failed to attach to process ', PID);
+    for Tid := 0 to High(FThreads) do
+      ptrace(PTRACE_DETACH, FThreads[Tid].Tid, nil, nil);
+    ProcessGone;
     Exit;
   end;
 
@@ -398,7 +483,7 @@ end;
 
 function TLinuxPtraceAdapter.Detach: Boolean;
 var
-  I: Integer;
+  I, R: Integer;
 begin
   Result := False;
 
@@ -407,6 +492,10 @@ begin
     WriteLn(StdErr, '[WARN] Not attached to any process');
     Exit(True);
   end;
+
+  { Every thread must be stopped, with no SIGSTOP of ours still pending:
+    one delivered after the detach would stop the whole program. }
+  StopOtherThreads;
 
   // Remove all breakpoints before detaching
   if Length(FBreakpoints) > 0 then
@@ -421,7 +510,25 @@ begin
     SetLength(FBreakpoints, 0);
   end;
 
-  if ptrace(PTRACE_DETACH, FPID, nil, nil) = -1 then
+  { A watchpoint left armed would trap the detached program }
+  if FDR7 <> 0 then
+  begin
+    for I := 0 to High(FThreads) do
+    begin
+      WriteDebugRegisterTo(FThreads[I].Tid, 7, 0);
+      for R := 0 to 3 do
+        WriteDebugRegisterTo(FThreads[I].Tid, R, 0);
+    end;
+    FDR7 := 0;
+    for I := 0 to 3 do
+      FWatchSlots[I].Active := False;
+  end;
+
+  for I := 0 to High(FThreads) do
+    if FThreads[I].Tid <> FPID then
+      ptrace(PTRACE_DETACH, FThreads[I].Tid, nil, Pointer(PtrUInt(FThreads[I].PendingSig)));
+  I := ThreadIndex(FPID);
+  if (I >= 0) and (ptrace(PTRACE_DETACH, FPID, nil, Pointer(PtrUInt(FThreads[I].PendingSig))) = -1) then
   begin
     WriteLn(StdErr, '[ERROR] Failed to detach from process: ', SysErrorMessage(fpgeterrno));
     Exit;
@@ -430,21 +537,355 @@ begin
   if gVerbose then
     WriteLn(StdErr, '[INFO] Detached from PID ', FPID);
   FAttached := False;
-  FPID := -1;
+  ProcessGone;
   Result := True;
+end;
+
+{ Threads
+
+  Inside this class a bare Continue calls the Continue method, not the
+  loop statement: loops here write System.Continue. }
+
+function TLinuxPtraceAdapter.ThreadIndex(ATid: TPid): Integer;
+var
+  I: Integer;
+begin
+  for I := 0 to High(FThreads) do
+    if FThreads[I].Tid = ATid then
+      Exit(I);
+  Result := -1;
+end;
+
+function TLinuxPtraceAdapter.AddThread(ATid: TPid; ARunning: Boolean): Integer;
+begin
+  Result := Length(FThreads);
+  SetLength(FThreads, Result + 1);
+  FillChar(FThreads[Result], SizeOf(TLinuxThreadInfo), 0);
+  FThreads[Result].Tid := ATid;
+  { A thread found running is a new one: its first stop is a SIGSTOP from
+    the kernel, after which it needs the watchpoint registers. }
+  FThreads[Result].Running := ARunning;
+  FThreads[Result].StopSent := ARunning;
+  FThreads[Result].NeedsSetup := ARunning;
+  if gVerbose and ARunning then
+    WriteLn(StdErr, '[DEBUG] New thread ', ATid);
+end;
+
+procedure TLinuxPtraceAdapter.RemoveThread(ATid: TPid);
+var
+  I, J: Integer;
+begin
+  I := ThreadIndex(ATid);
+  if I < 0 then
+    Exit;
+  for J := I to High(FThreads) - 1 do
+    FThreads[J] := FThreads[J + 1];
+  SetLength(FThreads, Length(FThreads) - 1);
+  if ATid = FTid then
+    FTid := FPID;
+  if gVerbose then
+    WriteLn(StdErr, '[DEBUG] Thread ', ATid, ' exited');
+end;
+
+procedure TLinuxPtraceAdapter.ProcessGone;
+begin
+  FAttached := False;
+  FPID := -1;
+  FTid := -1;
+  FPendingSignal := 0;
+  SetLength(FThreads, 0);
+end;
+
+function TLinuxPtraceAdapter.WriteDebugRegisterTo(ATid: TPid; RegIndex: Integer;
+  Value: QWord): Boolean;
+begin
+  Result := ptrace(PTRACE_POKEUSER, ATid,
+    Pointer(PtrUInt(DR_OFFSET_BASE + RegIndex * 8)),
+    Pointer(PtrUInt(Value))) <> -1;
+end;
+
+procedure TLinuxPtraceAdapter.SetupThread(Idx: Integer);
+var
+  Slot: Integer;
+begin
+  FThreads[Idx].NeedsSetup := False;
+  if FDR7 = 0 then
+    Exit;
+  { Debug registers are per thread and a clone does not inherit them }
+  for Slot := 0 to 3 do
+    if FWatchSlots[Slot].Active then
+      WriteDebugRegisterTo(FThreads[Idx].Tid, Slot, FWatchSlots[Slot].Address);
+  WriteDebugRegisterTo(FThreads[Idx].Tid, 7, FDR7);
+end;
+
+function TLinuxPtraceAdapter.WaitAny(out Status: cInt): TPid;
+begin
+  gWaitingPID := FPID;
+  Result := FpWaitPid(-1, @Status, WAIT_ALL);
+  gWaitingPID := -1;
+  if Result = -1 then
+    WriteLn(StdErr, '[ERROR] Failed to wait for process: ', SysErrorMessage(fpgeterrno));
+end;
+
+{ Wait until ATid reports, or the process ends (the main thread's exit is
+  returned whatever ATid is).  Every other thread's report on the way is
+  recorded: an exit, a new thread's first stop, a clone. }
+function TLinuxPtraceAdapter.WaitThread(ATid: TPid; out Status: cInt): TPid;
+var
+  Idx: Integer;
+begin
+  repeat
+    Result := WaitAny(Status);
+    if (Result = -1) or (Result = ATid) then
+      Exit;
+    if WIFEXITED(Status) or WIFSIGNALED(Status) then
+    begin
+      if Result = FPID then
+        Exit;
+      RemoveThread(Result);
+      System.Continue;
+    end;
+    if not WIFSTOPPED(Status) then
+      System.Continue;
+    Idx := ThreadIndex(Result);
+    if Idx < 0 then
+      Idx := AddThread(Result, True);
+    CollectStop(Idx, Status);
+  until False;
+end;
+
+{ AParent stopped on a clone: the new thread is traced already and will
+  report a SIGSTOP as its first stop (which may have been seen first). }
+procedure TLinuxPtraceAdapter.NoteClone(AParent: TPid);
+var
+  Msg: culong;
+begin
+  Msg := 0;
+  if ptrace(PTRACE_GETEVENTMSG, AParent, nil, @Msg) = -1 then
+    Exit;
+  if ThreadIndex(TPid(Msg)) < 0 then
+    AddThread(TPid(Msg), True);
+end;
+
+{ Record a stop of a thread that is not the one being reported: it stays
+  stopped until the others are resumed.  A breakpoint it hit is undone (its
+  PC goes back onto the INT3, to be hit again on resuming); any other stop
+  worth reporting is kept for the next Continue. }
+procedure TLinuxPtraceAdapter.CollectStop(Idx: Integer; Status: cInt);
+var
+  Sig: Integer;
+  DR6: QWord;
+  Regs: TRegisters;
+  SaveTid: TPid;
+  Bp: Integer;
+begin
+  FThreads[Idx].Running := False;
+  if (Status shr 16) = PTRACE_EVENT_CLONE then
+    NoteClone(FThreads[Idx].Tid)
+  else if (Status shr 16) = 0 then
+  begin
+    Sig := WSTOPSIG(Status);
+    if (Sig = SIGSTOP) and FThreads[Idx].StopSent then
+      FThreads[Idx].StopSent := False
+    else if Sig = SIGSTOP then
+      { a stray SIGSTOP (a second one after an interrupt): nothing to do }
+    else if Sig = SIGTRAP then
+    begin
+      SaveTid := FTid;
+      FTid := FThreads[Idx].Tid;
+      DR6 := ReadDebugRegister(6);
+      WriteDebugRegister(6, 0);
+      Bp := -1;
+      if ((DR6 and $F) = 0) and GetRegisters(Regs) then
+      begin
+        Bp := FindBreakpoint(Regs.RIP - 1);
+        if (Bp >= 0) and FBreakpoints[Bp].Active then
+        begin
+          Regs.RIP := Regs.RIP - 1;
+          SetRegisters(Regs);
+          if gVerbose then
+            WriteLn(StdErr, '[DEBUG] Thread ', FTid, ' hit a breakpoint while stopping: rewound to hit it again');
+        end
+        else
+          Bp := -1;
+      end;
+      FTid := SaveTid;
+      if Bp < 0 then
+      begin
+        FThreads[Idx].HasEvent := True;
+        FThreads[Idx].EventStatus := Status;
+        FThreads[Idx].EventDR6 := DR6;
+      end;
+    end
+    else if IsStopSignal(Sig) then
+    begin
+      FThreads[Idx].HasEvent := True;
+      FThreads[Idx].EventStatus := Status;
+      FThreads[Idx].EventDR6 := 0;
+    end
+    else if FThreads[Idx].PendingSig = 0 then
+      FThreads[Idx].PendingSig := Sig;
+  end;
+  if FThreads[Idx].NeedsSetup and not FThreads[Idx].StopSent then
+    SetupThread(Idx);
+  FlushStopSignal(Idx);
+end;
+
+{ The thread stopped for something else before our SIGSTOP arrived: take
+  that SIGSTOP now, so it cannot stop the thread (or, after a detach, the
+  whole program) later.  A pending signal is delivered before the thread
+  runs any instruction, so resuming it just reaches the stop. }
+procedure TLinuxPtraceAdapter.FlushStopSignal(Idx: Integer);
+var
+  Status: cInt;
+  Sig: Integer;
+  Tid: TPid;
+begin
+  Tid := FThreads[Idx].Tid;
+  while FThreads[Idx].StopSent do
+  begin
+    if ptrace(PTRACE_CONT, Tid, nil, nil) = -1 then
+      Exit;
+    if FpWaitPid(Tid, @Status, WAIT_ALL) = -1 then
+      Exit;
+    if not WIFSTOPPED(Status) then
+    begin
+      RemoveThread(Tid);
+      Exit;
+    end;
+    if (Status shr 16) <> 0 then
+      System.Continue;
+    Sig := WSTOPSIG(Status);
+    if Sig = SIGSTOP then
+      FThreads[Idx].StopSent := False
+    else if FThreads[Idx].PendingSig = 0 then
+      FThreads[Idx].PendingSig := Sig;
+  end;
+end;
+
+{ All-stop: the current thread has stopped; stop every other thread too,
+  as the FreeBSD and macOS kernels do by themselves. }
+procedure TLinuxPtraceAdapter.StopOtherThreads;
+var
+  I: Integer;
+  W: TPid;
+  Status: cInt;
+  AnyRunning: Boolean;
+begin
+  for I := 0 to High(FThreads) do
+    if FThreads[I].Running and not FThreads[I].StopSent and
+       (FThreads[I].Tid <> FTid) then
+    begin
+      if c_tgkill(FPID, FThreads[I].Tid, SIGSTOP) = 0 then
+        FThreads[I].StopSent := True;
+    end;
+
+  repeat
+    AnyRunning := False;
+    for I := 0 to High(FThreads) do
+      if FThreads[I].Running and (FThreads[I].Tid <> FTid) then
+        AnyRunning := True;
+    if not AnyRunning then
+      Break;
+    W := WaitAny(Status);
+    if W = -1 then
+      Break;
+    if WIFEXITED(Status) or WIFSIGNALED(Status) then
+    begin
+      RemoveThread(W);
+      System.Continue;
+    end;
+    if not WIFSTOPPED(Status) then
+      System.Continue;
+    I := ThreadIndex(W);
+    if I < 0 then
+      I := AddThread(W, True);
+    CollectStop(I, Status);
+  until False;
+end;
+
+procedure TLinuxPtraceAdapter.ResumeAllThreads;
+var
+  I: Integer;
+begin
+  for I := 0 to High(FThreads) do
+    if not FThreads[I].Running then
+    begin
+      if FThreads[I].NeedsSetup then
+        SetupThread(I);
+      if ptrace(PTRACE_CONT, FThreads[I].Tid, nil,
+                Pointer(PtrUInt(FThreads[I].PendingSig))) <> -1 then
+      begin
+        FThreads[I].Running := True;
+        FThreads[I].PendingSig := 0;
+      end;
+    end;
+end;
+
+{ Report the stop of the current thread (FTid), all threads stopped. }
+function TLinuxPtraceAdapter.ReportStop(Sig: Integer; DR6: QWord): Boolean;
+var
+  Regs: TRegisters;
+  WatchSlot: Integer;
+begin
+  Result := True;
+  if Sig = SIGTRAP then
+  begin
+    if (DR6 and $F) <> 0 then
+    begin
+      // Hardware watchpoint triggered
+      WatchSlot := -1;
+      if (DR6 and 1) <> 0 then WatchSlot := 0
+      else if (DR6 and 2) <> 0 then WatchSlot := 1
+      else if (DR6 and 4) <> 0 then WatchSlot := 2
+      else if (DR6 and 8) <> 0 then WatchSlot := 3;
+      FLastFiredWatchpoint := WatchSlot;
+
+      // Save current RIP/RBP for scope-aware variable evaluation
+      if GetRegisters(Regs) then
+      begin
+        {$IFDEF CPUX86_64}
+        FLastBreakpointAddr := Regs.RIP;
+        FLastBreakpointRBP := Regs.RBP;
+        {$ENDIF}
+        {$IFDEF CPUI386}
+        FLastBreakpointAddr := Regs.EIP;
+        FLastBreakpointRBP := Regs.EBP;
+        {$ENDIF}
+      end;
+      if gVerbose then
+        WriteLn(StdErr, '[DEBUG] Hardware watchpoint hit: slot ', WatchSlot);
+    end
+    else if not HandleBreakpointHit then
+    begin
+      WriteLn(StdErr, '[ERROR] Failed to handle breakpoint');
+      Result := False;
+    end;
+  end
+  else if Sig = SIGSTOP then
+  begin
+    // User pressed Ctrl+C or external SIGSTOP — return to prompt
+    gUserInterrupted := False;
+    WriteLn('');
+    WriteLn(StdErr, '[INFO] Interrupted');
+  end
+  else
+  begin
+    // Serious signal — stop and report to user
+    WriteLn(StdErr, '[INFO] Process received ', SignalName(Sig), ' (signal ', Sig, ')');
+    FPendingSignal := Sig;
+  end;
 end;
 
 function TLinuxPtraceAdapter.Continue: Boolean;
 var
   Status: cInt;
-  WaitResult: TPid;
+  W: TPid;
   DR6: QWord;
   Regs: TRegisters;
-  WatchSlot: Integer;
   Sig: Integer;
-  SignalToDeliver: Pointer;
   Stepped: Boolean;
-  BpIdx: Integer;
+  BpIdx, Idx, I: Integer;
 begin
   Result := False;
   FLastFiredWatchpoint := -1;
@@ -455,20 +896,39 @@ begin
     Exit;
   end;
 
+  { A stop another thread made while the last one was reported comes
+    first: report it now, without resuming anything. }
+  for I := 0 to High(FThreads) do
+    if FThreads[I].HasEvent then
+    begin
+      FThreads[I].HasEvent := False;
+      FTid := FThreads[I].Tid;
+      if gVerbose then
+        WriteLn(StdErr, '[DEBUG] Reporting held stop of thread ', FTid);
+      Exit(ReportStop(WSTOPSIG(FThreads[I].EventStatus), FThreads[I].EventDR6));
+    end;
+
+  Idx := ThreadIndex(FTid);
+  if Idx < 0 then
+  begin
+    FTid := FPID;
+    Idx := ThreadIndex(FTid);
+  end;
+
   // Deliver any pending signal from a previous stop, otherwise no signal
   if FPendingSignal <> 0 then
   begin
-    SignalToDeliver := Pointer(PtrUInt(FPendingSignal));
     if gVerbose then
       WriteLn(StdErr, '[DEBUG] Delivering pending signal ', SignalName(FPendingSignal),
               ' to process');
+    if Idx >= 0 then
+      FThreads[Idx].PendingSig := FPendingSignal;
     FPendingSignal := 0;
   end
   else
   begin
-    SignalToDeliver := nil;
-
-    { Resuming from a breakpoint: run the instruction under it first }
+    { Resuming from a breakpoint: run the instruction under it first, the
+      other threads held, so none of them can run past it meanwhile. }
     if not StepOverBreakpointAtPC(Stepped, Status) then
       Exit;
     if Stepped then
@@ -476,18 +936,14 @@ begin
       if WIFEXITED(Status) then
       begin
         WriteLn(StdErr, '[INFO] Process exited with code ', WEXITSTATUS(Status));
-        FAttached := False;
-        FPID := -1;
-        FPendingSignal := 0;
+        ProcessGone;
         Exit(True);
       end;
       if WIFSIGNALED(Status) then
       begin
         WriteLn(StdErr, '[INFO] Process terminated by signal ',
                 SignalName(WTERMSIG(Status)), ' (', WTERMSIG(Status), ')');
-        FAttached := False;
-        FPID := -1;
-        FPendingSignal := 0;
+        ProcessGone;
         Exit(True);
       end;
       Sig := WSTOPSIG(Status);
@@ -504,7 +960,9 @@ begin
           FPendingSignal := Sig;
           Exit(True);
         end;
-        SignalToDeliver := Pointer(PtrUInt(Sig));
+        Idx := ThreadIndex(FTid);
+        if Idx >= 0 then
+          FThreads[Idx].PendingSig := Sig;
       end
       else if GetRegisters(Regs) then
       begin
@@ -532,126 +990,85 @@ begin
     end;
   end;
 
-  // Continue + wait loop: re-injects benign signals automatically
+  ResumeAllThreads;
+  gUserInterrupted := False;
+
+  { Wait for a stop worth reporting; threads come and go meanwhile. }
   while True do
   begin
-    if ptrace(PTRACE_CONT, FPID, nil, SignalToDeliver) = -1 then
-    begin
-      WriteLn(StdErr, '[ERROR] Failed to continue process: ', SysErrorMessage(fpgeterrno));
+    W := WaitAny(Status);
+    if W = -1 then
       Exit;
+
+    if WIFEXITED(Status) or WIFSIGNALED(Status) then
+    begin
+      if W <> FPID then
+      begin
+        RemoveThread(W);
+        System.Continue;
+      end;
+      if WIFEXITED(Status) then
+        WriteLn(StdErr, '[INFO] Process exited with code ', WEXITSTATUS(Status))
+      else
+        WriteLn(StdErr, '[INFO] Process terminated by signal ',
+                SignalName(WTERMSIG(Status)), ' (', WTERMSIG(Status), ')');
+      ProcessGone;
+      Exit(True);
+    end;
+    if not WIFSTOPPED(Status) then
+      System.Continue;
+
+    Idx := ThreadIndex(W);
+    if Idx < 0 then
+      Idx := AddThread(W, True);  { a new thread's first stop, before its clone report }
+    FThreads[Idx].Running := False;
+
+    if (Status shr 16) <> 0 then
+    begin
+      { A ptrace event: a clone; the cloning thread just carries on }
+      if (Status shr 16) = PTRACE_EVENT_CLONE then
+        NoteClone(W);
+      if ptrace(PTRACE_CONT, W, nil, nil) <> -1 then
+        FThreads[Idx].Running := True;
+      System.Continue;
     end;
 
-    // After the first continue, clear the signal for subsequent iterations
-    SignalToDeliver := nil;
-
-    // Wait for process to stop (breakpoint, signal, or exit)
-    gWaitingPID := FPID;
-    gUserInterrupted := False;
-    WaitResult := FpWaitPid(FPID, @Status, 0);
-    gWaitingPID := -1;
-    if WaitResult = -1 then
+    Sig := WSTOPSIG(Status);
+    if (Sig = SIGSTOP) and (FThreads[Idx].StopSent or not gUserInterrupted) then
     begin
-      WriteLn(StdErr, '[ERROR] Failed to wait for process: ', SysErrorMessage(fpgeterrno));
-      Exit;
+      { A new thread's first stop, or a stray SIGSTOP: let it run on }
+      FThreads[Idx].StopSent := False;
+      if FThreads[Idx].NeedsSetup then
+        SetupThread(Idx);
+      if ptrace(PTRACE_CONT, W, nil, nil) <> -1 then
+        FThreads[Idx].Running := True;
+      System.Continue;
     end;
 
-    // Check why the process stopped
-    if WIFSTOPPED(Status) then
+    if (Sig = SIGTRAP) or (Sig = SIGSTOP) or IsStopSignal(Sig) then
     begin
-      Sig := WSTOPSIG(Status);
-
+      { This thread stops the program: it becomes the current thread }
+      FTid := W;
+      DR6 := 0;
       if Sig = SIGTRAP then
       begin
         // Check DR6 to distinguish watchpoint from software breakpoint
         DR6 := ReadDebugRegister(6);
         // Clear DR6 status to prevent stale triggers
         WriteDebugRegister(6, 0);
-
-        if (DR6 and $F) <> 0 then
-        begin
-          // Hardware watchpoint triggered
-          WatchSlot := -1;
-          if (DR6 and 1) <> 0 then WatchSlot := 0
-          else if (DR6 and 2) <> 0 then WatchSlot := 1
-          else if (DR6 and 4) <> 0 then WatchSlot := 2
-          else if (DR6 and 8) <> 0 then WatchSlot := 3;
-
-          FLastFiredWatchpoint := WatchSlot;
-
-          // Save current RIP/RBP for scope-aware variable evaluation
-          if GetRegisters(Regs) then
-          begin
-            {$IFDEF CPUX86_64}
-            FLastBreakpointAddr := Regs.RIP;
-            FLastBreakpointRBP := Regs.RBP;
-            {$ENDIF}
-            {$IFDEF CPUI386}
-            FLastBreakpointAddr := Regs.EIP;
-            FLastBreakpointRBP := Regs.EBP;
-            {$ENDIF}
-          end;
-
-          if gVerbose then
-            WriteLn(StdErr, '[DEBUG] Hardware watchpoint hit: slot ', WatchSlot);
-        end
-        else
-        begin
-          // Software breakpoint (INT3)
-          if not HandleBreakpointHit then
-          begin
-            WriteLn(StdErr, '[ERROR] Failed to handle breakpoint');
-            Exit;
-          end;
-        end;
-        Result := True;
-        Exit;
-      end
-      else if Sig = SIGSTOP then
-      begin
-        // User pressed Ctrl+C or external SIGSTOP — return to prompt
-        gUserInterrupted := False;
-        WriteLn('');
-        WriteLn(StdErr, '[INFO] Interrupted');
-        Result := True;
-        Exit;
-      end
-      else if IsStopSignal(Sig) then
-      begin
-        // Serious signal — stop and report to user
-        WriteLn(StdErr, '[INFO] Process received ', SignalName(Sig), ' (signal ', Sig, ')');
-        FPendingSignal := Sig;
-        Result := True;
-        Exit;
-      end
-      else
-      begin
-        // Benign signal — re-inject and continue waiting
-        if gVerbose then
-          WriteLn(StdErr, '[DEBUG] Passing through ', SignalName(Sig), ' to process');
-        SignalToDeliver := Pointer(PtrUInt(Sig));
-        // Loop continues: PTRACE_CONT with signal re-injection
       end;
-    end
-    else if WIFEXITED(Status) then
-    begin
-      WriteLn(StdErr, '[INFO] Process exited with code ', WEXITSTATUS(Status));
-      FAttached := False;
-      FPID := -1;
-      FPendingSignal := 0;
-      Result := True;
-      Exit;
-    end
-    else if WIFSIGNALED(Status) then
-    begin
-      WriteLn(StdErr, '[INFO] Process terminated by signal ',
-              SignalName(WTERMSIG(Status)), ' (', WTERMSIG(Status), ')');
-      FAttached := False;
-      FPID := -1;
-      FPendingSignal := 0;
-      Result := True;
-      Exit;
+      StopOtherThreads;
+      if gVerbose and (Length(FThreads) > 1) then
+        WriteLn(StdErr, '[DEBUG] Stopped in thread ', FTid, ' (', Length(FThreads), ' threads)');
+      Exit(ReportStop(Sig, DR6));
     end;
-  end; { while True }
+
+    // Benign signal — re-inject and continue waiting
+    if gVerbose then
+      WriteLn(StdErr, '[DEBUG] Passing through ', SignalName(Sig), ' to process');
+    if ptrace(PTRACE_CONT, W, nil, Pointer(PtrUInt(Sig))) <> -1 then
+      FThreads[Idx].Running := True;
+  end;
 end;
 
 function TLinuxPtraceAdapter.Step: Boolean;
@@ -661,7 +1078,7 @@ var
   WaitResult: TPid;
   Sig: Integer;
   SignalToDeliver: Pointer;
-  HaveStatus: Boolean;
+  HaveStatus, Done: Boolean;
 begin
   Result := False;
 
@@ -677,12 +1094,13 @@ begin
   if not StepOverBreakpointAtPC(HaveStatus, Status) then
     Exit;
 
-  // Step + wait loop: re-injects benign signals and re-steps automatically
-  while True do
-  begin
+  { Only the current thread runs; the others stay stopped.  Step + wait
+    loop: re-injects benign signals and re-steps automatically. }
+  Done := False;
+  repeat
     if not HaveStatus then
     begin
-      if ptrace(PTRACE_SINGLESTEP, FPID, nil, SignalToDeliver) = -1 then
+      if ptrace(PTRACE_SINGLESTEP, FTid, nil, SignalToDeliver) = -1 then
       begin
         WriteLn(StdErr, '[ERROR] Failed to single step: ', SysErrorMessage(fpgeterrno));
         Exit;
@@ -690,25 +1108,44 @@ begin
 
       SignalToDeliver := nil;
 
-      // Wait for step to complete
-      gWaitingPID := FPID;
       gUserInterrupted := False;
-      WaitResult := FpWaitPid(FPID, @Status, 0);
-      gWaitingPID := -1;
+      WaitResult := WaitThread(FTid, Status);
       if WaitResult = -1 then
-      begin
-        WriteLn(StdErr, '[ERROR] Failed to wait for step: ', SysErrorMessage(fpgeterrno));
         Exit;
-      end;
-    end;
+    end
+    else
+      WaitResult := FTid;
     HaveStatus := False;
 
-    // Check step result
+    if (WaitResult <> FTid) or WIFEXITED(Status) or WIFSIGNALED(Status) then
+    begin
+      if (WaitResult = FTid) and (FTid <> FPID) then
+      begin
+        { The thread being stepped ended: carry on with the others }
+        RemoveThread(WaitResult);
+        Exit(Continue);
+      end;
+      if WIFEXITED(Status) then
+        WriteLn(StdErr, '[INFO] Process exited during step with code ', WEXITSTATUS(Status))
+      else
+        WriteLn(StdErr, '[INFO] Process terminated during step by signal ',
+                SignalName(WTERMSIG(Status)), ' (', WTERMSIG(Status), ')');
+      ProcessGone;
+      Exit(True);
+    end;
+
     if WIFSTOPPED(Status) then
     begin
       Sig := WSTOPSIG(Status);
 
-      if Sig = SIGTRAP then
+      if (Status shr 16) <> 0 then
+      begin
+        { A ptrace event (a clone) before the step completed: note it and
+          step on; the new thread waits at its first stop. }
+        if (Status shr 16) = PTRACE_EVENT_CLONE then
+          NoteClone(FTid);
+      end
+      else if Sig = SIGTRAP then
       begin
         // Normal single-step completion
         if gVerbose then WriteLn(StdErr, '[INFO] Step complete');
@@ -725,8 +1162,7 @@ begin
           FLastBreakpointRBP := Regs.EBP;
           {$ENDIF}
         end;
-        Result := True;
-        Exit;
+        Done := True;
       end
       else if Sig = SIGSTOP then
       begin
@@ -734,8 +1170,7 @@ begin
         gUserInterrupted := False;
         WriteLn('');
         WriteLn(StdErr, '[INFO] Interrupted');
-        Result := True;
-        Exit;
+        Done := True;
       end
       else if IsStopSignal(Sig) then
       begin
@@ -743,8 +1178,7 @@ begin
         WriteLn(StdErr, '[INFO] Process received ', SignalName(Sig),
                 ' (signal ', Sig, ') during step');
         FPendingSignal := Sig;
-        Result := True;
-        Exit;
+        Done := True;
       end
       else
       begin
@@ -753,29 +1187,10 @@ begin
           WriteLn(StdErr, '[DEBUG] Passing through ', SignalName(Sig),
                   ' during step');
         SignalToDeliver := Pointer(PtrUInt(Sig));
-        // Loop continues
       end;
-    end
-    else if WIFEXITED(Status) then
-    begin
-      WriteLn(StdErr, '[INFO] Process exited during step with code ', WEXITSTATUS(Status));
-      FAttached := False;
-      FPID := -1;
-      FPendingSignal := 0;
-      Result := True;
-      Exit;
-    end
-    else if WIFSIGNALED(Status) then
-    begin
-      WriteLn(StdErr, '[INFO] Process terminated during step by signal ',
-              SignalName(WTERMSIG(Status)), ' (', WTERMSIG(Status), ')');
-      FAttached := False;
-      FPID := -1;
-      FPendingSignal := 0;
-      Result := True;
-      Exit;
     end;
-  end; { while True }
+  until Done;
+  Result := True;
 end;
 
 function TLinuxPtraceAdapter.ReadMemory(Address: QWord; Size: Cardinal; out Buffer): Boolean;
@@ -802,7 +1217,7 @@ begin
   begin
     // Read a word from the process memory
     __errno_location^ := 0;
-    Data := ptrace(PTRACE_PEEKDATA, FPID, Pointer(PtrUInt(Address + Offset)), nil);
+    Data := ptrace(PTRACE_PEEKDATA, FTid, Pointer(PtrUInt(Address + Offset)), nil);
 
     if (Data = -1) and (__errno_location^ <> 0) then
     begin
@@ -850,7 +1265,7 @@ begin
     begin
       // Read existing data
       __errno_location^ := 0;
-      Data := ptrace(PTRACE_PEEKDATA, FPID, Pointer(PtrUInt(Address + Offset)), nil);
+      Data := ptrace(PTRACE_PEEKDATA, FTid, Pointer(PtrUInt(Address + Offset)), nil);
       if (Data = -1) and (__errno_location^ <> 0) then
       begin
         WriteLn(StdErr, '[ERROR] Failed to read memory for partial write: ', SysErrorMessage(__errno_location^));
@@ -867,7 +1282,7 @@ begin
     end;
 
     // Write the word
-    if ptrace(PTRACE_POKEDATA, FPID, Pointer(PtrUInt(Address + Offset)), Pointer(Data)) = -1 then
+    if ptrace(PTRACE_POKEDATA, FTid, Pointer(PtrUInt(Address + Offset)), Pointer(Data)) = -1 then
     begin
       WriteLn(StdErr, '[ERROR] Failed to write memory at $', IntToHex(Address + Offset, 16),
               ': ', SysErrorMessage(__errno_location^));
@@ -950,7 +1365,7 @@ begin
 
   FillChar(KernelRegs, SizeOf(KernelRegs), 0);
 
-  if ptrace(PTRACE_GETREGS, FPID, nil, @KernelRegs) = -1 then
+  if ptrace(PTRACE_GETREGS, FTid, nil, @KernelRegs) = -1 then
   begin
     WriteLn(StdErr, '[ERROR] Failed to get registers: ', SysErrorMessage(fpgeterrno));
     Exit;
@@ -1064,7 +1479,7 @@ begin
   // First get current registers
   FillChar(KernelRegs, SizeOf(KernelRegs), 0);
 
-  if ptrace(PTRACE_GETREGS, FPID, nil, @KernelRegs) = -1 then
+  if ptrace(PTRACE_GETREGS, FTid, nil, @KernelRegs) = -1 then
   begin
     WriteLn(StdErr, '[ERROR] Failed to get current registers: ', SysErrorMessage(fpgeterrno));
     Exit;
@@ -1106,7 +1521,7 @@ begin
   {$ENDIF}
 
   // Set the registers
-  if ptrace(PTRACE_SETREGS, FPID, nil, @KernelRegs) = -1 then
+  if ptrace(PTRACE_SETREGS, FTid, nil, @KernelRegs) = -1 then
   begin
     WriteLn(StdErr, '[ERROR] Failed to set registers: ', SysErrorMessage(fpgeterrno));
     Exit;
@@ -1190,6 +1605,7 @@ var
   Regs: TRegisters;
   PC: QWord;
   Idx: Integer;
+  W: TPid;
 begin
   Result := False;
   Stepped := False;
@@ -1206,29 +1622,37 @@ begin
   if (Idx < 0) or not FBreakpoints[Idx].Active then
     Exit(True);
 
-  if ptrace(PTRACE_POKEDATA, FPID, Pointer(PtrUInt(PC)),
+  if ptrace(PTRACE_POKEDATA, FTid, Pointer(PtrUInt(PC)),
             Pointer(FBreakpoints[Idx].OriginalData)) = -1 then
   begin
     WriteLn(StdErr, '[ERROR] Failed to restore original instruction');
     Exit;
   end;
-  if ptrace(PTRACE_SINGLESTEP, FPID, nil, nil) = -1 then
+  if ptrace(PTRACE_SINGLESTEP, FTid, nil, nil) = -1 then
   begin
     WriteLn(StdErr, '[ERROR] Failed to single-step over breakpoint');
     Exit;
   end;
-  if FpWaitPid(FPID, @Status, 0) = -1 then
-  begin
-    WriteLn(StdErr, '[ERROR] Failed to wait for single-step');
+  W := WaitThread(FTid, Status);
+  if W = -1 then
     Exit;
-  end;
   Stepped := True;
+  if (W = FTid) and (FTid <> FPID) and not WIFSTOPPED(Status) then
+  begin
+    { Only this thread ended: put the INT3 back and carry on }
+    RemoveThread(W);
+    Stepped := False;
+    if ptrace(PTRACE_POKEDATA, FTid, Pointer(PtrUInt(PC)),
+              Pointer(FBreakpoints[Idx].OriginalData and not cLong($FF) or $CC)) = -1 then
+      Exit;
+    Exit(True);
+  end;
   if not WIFSTOPPED(Status) then
     Exit(True);  { the process ended: there is nothing to re-insert into }
 
   { Clear DR6 in case the stepped instruction triggered a watchpoint }
   WriteDebugRegister(6, 0);
-  if ptrace(PTRACE_POKEDATA, FPID, Pointer(PtrUInt(PC)),
+  if ptrace(PTRACE_POKEDATA, FTid, Pointer(PtrUInt(PC)),
             Pointer(FBreakpoints[Idx].OriginalData and not cLong($FF) or $CC)) = -1 then
   begin
     WriteLn(StdErr, '[ERROR] Failed to re-insert breakpoint');
@@ -1291,7 +1715,7 @@ begin
       ModifiedData := FBreakpoints[Idx].OriginalData;
       Move(Trap, ModifiedData, 1);
 
-      if ptrace(PTRACE_POKEDATA, FPID, Pointer(PtrUInt(Address)), Pointer(ModifiedData)) = -1 then
+      if ptrace(PTRACE_POKEDATA, FTid, Pointer(PtrUInt(Address)), Pointer(ModifiedData)) = -1 then
       begin
         WriteLn(StdErr, '[ERROR] Failed to reactivate breakpoint: ', SysErrorMessage(fpgeterrno));
         Exit(False);
@@ -1305,7 +1729,7 @@ begin
   end;
 
   // Read current instruction
-  Data := ptrace(PTRACE_PEEKDATA, FPID, Pointer(PtrUInt(Address)), nil);
+  Data := ptrace(PTRACE_PEEKDATA, FTid, Pointer(PtrUInt(Address)), nil);
   if (Data = -1) and (fpgeterrno <> 0) then
   begin
     WriteLn(StdErr, '[ERROR] Failed to read memory for breakpoint: ', SysErrorMessage(fpgeterrno));
@@ -1323,7 +1747,7 @@ begin
   Move(Trap, ModifiedData, 1);
 
   // Write breakpoint
-  if ptrace(PTRACE_POKEDATA, FPID, Pointer(PtrUInt(Address)), Pointer(ModifiedData)) = -1 then
+  if ptrace(PTRACE_POKEDATA, FTid, Pointer(PtrUInt(Address)), Pointer(ModifiedData)) = -1 then
   begin
     WriteLn(StdErr, '[ERROR] Failed to set breakpoint: ', SysErrorMessage(fpgeterrno));
     Exit;
@@ -1365,7 +1789,7 @@ begin
   end;
 
   // Restore original instruction
-  if ptrace(PTRACE_POKEDATA, FPID, Pointer(PtrUInt(Address)),
+  if ptrace(PTRACE_POKEDATA, FTid, Pointer(PtrUInt(Address)),
             Pointer(FBreakpoints[Idx].OriginalData)) = -1 then
   begin
     WriteLn(StdErr, '[ERROR] Failed to remove breakpoint: ', SysErrorMessage(fpgeterrno));
@@ -1453,19 +1877,29 @@ end;
 
 { Debug register access helpers }
 
-const
-  { Offset of u_debugreg[0] in struct user (x86_64 Linux) }
-  DR_OFFSET_BASE = 848;
-
 function TLinuxPtraceAdapter.ReadDebugRegister(RegIndex: Integer): QWord;
 begin
-  Result := QWord(ptrace(PTRACE_PEEKUSER, FPID,
+  Result := QWord(ptrace(PTRACE_PEEKUSER, FTid,
     Pointer(PtrUInt(DR_OFFSET_BASE + RegIndex * 8)), nil));
+end;
+
+{ Debug registers are per thread: a watchpoint is armed in every thread.
+  A thread not yet stopped (a new one) gets them at its first stop. }
+function TLinuxPtraceAdapter.WriteDebugRegisterAll(RegIndex: Integer; Value: QWord): Boolean;
+var
+  I: Integer;
+begin
+  Result := True;
+  for I := 0 to High(FThreads) do
+    if not FThreads[I].Running then
+      if not WriteDebugRegisterTo(FThreads[I].Tid, RegIndex, Value) and
+         (FThreads[I].Tid = FTid) then
+        Result := False;
 end;
 
 function TLinuxPtraceAdapter.WriteDebugRegister(RegIndex: Integer; Value: QWord): Boolean;
 begin
-  Result := ptrace(PTRACE_POKEUSER, FPID,
+  Result := ptrace(PTRACE_POKEUSER, FTid,
     Pointer(PtrUInt(DR_OFFSET_BASE + RegIndex * 8)),
     Pointer(PtrUInt(Value))) <> -1;
 end;
@@ -1522,15 +1956,15 @@ begin
   end;
 
   { Write address to DRn }
-  if not WriteDebugRegister(Slot, Address) then
+  if not WriteDebugRegisterAll(Slot, Address) then
   begin
     WriteLn(StdErr, '[ERROR] Failed to write watchpoint address to DR', Slot);
     Result := -1;
     Exit;
   end;
 
-  { Read current DR7, set bits for this slot }
-  DR7 := ReadDebugRegister(7);
+  { Set the bits for this slot in DR7 }
+  DR7 := FDR7;
 
   EnableBit := QWord(1) shl (2 * Slot);
   CondBits := CondCode shl (16 + 4 * Slot);
@@ -1538,12 +1972,14 @@ begin
 
   DR7 := DR7 or EnableBit or CondBits or LenBits;
 
-  if not WriteDebugRegister(7, DR7) then
+  if not WriteDebugRegisterAll(7, DR7) then
   begin
     WriteLn(StdErr, '[ERROR] Failed to write DR7 control register');
     Result := -1;
     Exit;
   end;
+
+  FDR7 := DR7;
 
   { Record slot info }
   FWatchSlots[Slot].Address := Address;
@@ -1577,18 +2013,20 @@ begin
   end;
 
   { Clear DR7 bits for this slot: enable (2 bits) + condition/length (4 bits) }
-  DR7 := ReadDebugRegister(7);
+  DR7 := FDR7;
   Mask := not (QWord($3) shl (2 * Slot) or QWord($F) shl (16 + 4 * Slot));
   DR7 := DR7 and Mask;
 
-  if not WriteDebugRegister(7, DR7) then
+  if not WriteDebugRegisterAll(7, DR7) then
   begin
     WriteLn(StdErr, '[ERROR] Failed to clear DR7 for slot ', Slot);
     Exit;
   end;
 
+  FDR7 := DR7;
+
   { Clear address register }
-  WriteDebugRegister(Slot, 0);
+  WriteDebugRegisterAll(Slot, 0);
 
   FWatchSlots[Slot].Active := False;
 
@@ -1642,7 +2080,7 @@ begin
   SentinelAddr := SavedRegs.RIP;
 
   { 2. Save original byte at sentinel address }
-  OrigData := ptrace(PTRACE_PEEKDATA, FPID, Pointer(PtrUInt(SentinelAddr)), nil);
+  OrigData := ptrace(PTRACE_PEEKDATA, FTid, Pointer(PtrUInt(SentinelAddr)), nil);
   if (OrigData = -1) and (fpgeterrno <> 0) then
   begin
     WriteLn(StdErr, '[ERROR] InjectCall: failed to read memory at sentinel');
@@ -1651,7 +2089,7 @@ begin
   OrigByte := Byte(OrigData and $FF);
 
   { 3. Write INT3 at sentinel address }
-  if ptrace(PTRACE_POKEDATA, FPID, Pointer(PtrUInt(SentinelAddr)),
+  if ptrace(PTRACE_POKEDATA, FTid, Pointer(PtrUInt(SentinelAddr)),
             Pointer(OrigData and cLong($FFFFFFFFFFFFFF00) or $CC)) = -1 then
   begin
     WriteLn(StdErr, '[ERROR] InjectCall: failed to write INT3 sentinel');
@@ -1673,7 +2111,7 @@ begin
     begin
       WriteLn(StdErr, '[ERROR] InjectCall: failed to zero result buffer');
       { Restore sentinel }
-      ptrace(PTRACE_POKEDATA, FPID, Pointer(PtrUInt(SentinelAddr)), Pointer(OrigData));
+      ptrace(PTRACE_POKEDATA, FTid, Pointer(PtrUInt(SentinelAddr)), Pointer(OrigData));
       Exit;
     end;
   end;
@@ -1683,7 +2121,7 @@ begin
   if not WriteMemory(NewRSP, 8, ReturnAddr) then
   begin
     WriteLn(StdErr, '[ERROR] InjectCall: failed to write return address');
-    ptrace(PTRACE_POKEDATA, FPID, Pointer(PtrUInt(SentinelAddr)), Pointer(OrigData));
+    ptrace(PTRACE_POKEDATA, FTid, Pointer(PtrUInt(SentinelAddr)), Pointer(OrigData));
     Exit;
   end;
 
@@ -1698,7 +2136,7 @@ begin
   if not SetRegisters(NewRegs) then
   begin
     WriteLn(StdErr, '[ERROR] InjectCall: failed to set registers');
-    ptrace(PTRACE_POKEDATA, FPID, Pointer(PtrUInt(SentinelAddr)), Pointer(OrigData));
+    ptrace(PTRACE_POKEDATA, FTid, Pointer(PtrUInt(SentinelAddr)), Pointer(OrigData));
     Exit;
   end;
 
@@ -1710,13 +2148,13 @@ begin
   { 8. Continue execution — method runs and returns to INT3 sentinel }
   Iterations := 0;
   repeat
-    if ptrace(PTRACE_CONT, FPID, nil, nil) = -1 then
+    if ptrace(PTRACE_CONT, FTid, nil, nil) = -1 then
     begin
       WriteLn(StdErr, '[ERROR] InjectCall: failed to continue');
       Break;
     end;
 
-    if FpWaitPid(FPID, @Status, 0) = -1 then
+    if WaitThread(FTid, Status) = -1 then
     begin
       WriteLn(StdErr, '[ERROR] InjectCall: failed to wait');
       Break;
@@ -1726,8 +2164,7 @@ begin
     if WIFEXITED(Status) or WIFSIGNALED(Status) then
     begin
       WriteLn(StdErr, '[ERROR] InjectCall: process terminated during injection');
-      FAttached := False;
-      FPID := -1;
+      ProcessGone;
       Exit;
     end;
 
@@ -1761,14 +2198,14 @@ begin
       RetRegs.RIP := StoppedAddr;
       SetRegisters(RetRegs);
       { Restore original instruction }
-      ptrace(PTRACE_POKEDATA, FPID, Pointer(PtrUInt(StoppedAddr)),
+      ptrace(PTRACE_POKEDATA, FTid, Pointer(PtrUInt(StoppedAddr)),
              Pointer(FBreakpoints[BpIdx].OriginalData));
       { Single-step past it }
-      ptrace(PTRACE_SINGLESTEP, FPID, nil, nil);
-      FpWaitPid(FPID, @Status, 0);
+      ptrace(PTRACE_SINGLESTEP, FTid, nil, nil);
+      WaitThread(FTid, Status);
       WriteDebugRegister(6, 0);
       { Re-insert the breakpoint }
-      ptrace(PTRACE_POKEDATA, FPID, Pointer(PtrUInt(StoppedAddr)),
+      ptrace(PTRACE_POKEDATA, FTid, Pointer(PtrUInt(StoppedAddr)),
              Pointer(FBreakpoints[BpIdx].OriginalData and cLong($FFFFFFFFFFFFFF00) or $CC));
     end
     else
@@ -1786,7 +2223,7 @@ begin
     WriteLn(StdErr, '[ERROR] InjectCall: timeout — iteration limit reached');
 
   { 9. Restore original byte at sentinel }
-  ptrace(PTRACE_POKEDATA, FPID, Pointer(PtrUInt(SentinelAddr)), Pointer(OrigData));
+  ptrace(PTRACE_POKEDATA, FTid, Pointer(PtrUInt(SentinelAddr)), Pointer(OrigData));
 
   { 10. Restore all saved registers }
   SetRegisters(SavedRegs);
@@ -1807,6 +2244,7 @@ begin
   Result := False;
   if (FPID <= 0) or (not FAttached) then
     Exit;
+  gUserInterrupted := True;
   FpKill(FPID, SIGSTOP);
   Result := True;
 end;
@@ -1887,7 +2325,7 @@ begin
   if FPID <= 0 then
     Exit;
   {$IFDEF CPUX86_64}
-  Result := QWord(ptrace(PTRACE_PEEKUSER, FPID,
+  Result := QWord(ptrace(PTRACE_PEEKUSER, FTid,
     Pointer(PtrUInt(FS_BASE_OFFSET)), nil));
   if gVerbose then
     WriteLn(StdErr, '[DEBUG] TLS base (fs_base): $', IntToHex(Result, 16));

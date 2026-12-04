@@ -607,6 +607,19 @@ Minimum viable thread support::
 * Break on thread creation/exit events
 * All-stop mode (when any thread hits a breakpoint, all threads stop)
 
+Status (2026-12-04)::
+* All-stop works on every platform.  FreeBSD and macOS stop the whole
+  process for any thread's stop; on Linux, where ptrace stops only the
+  thread that trapped, `pdr_linux_ptrace.pas` traces clones, keeps the
+  thread list itself and stops the other threads with `tgkill` (as GDB
+  does).  A thread that trapped while the others were being stopped is
+  rewound onto its breakpoint, and any other stop it made is held and
+  reported on the next continue.
+* The thread list stays inside the adapters: there is no `info threads` or
+  `thread N` yet, and the current thread is the one that stopped.
+* Open: on macOS two threads that trap at the same moment can hang pdr
+  (two worker threads running through one breakpoint).
+
 Implementation approach::
 * Linux: `PTRACE_SETOPTIONS` with `PTRACE_O_TRACECLONE` to track new threads
 * Maintain a thread list in the engine with per-thread register state
