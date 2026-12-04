@@ -22,84 +22,94 @@
 }
 unit pdr_macos_mach;
 
-{$mode objfpc}{$H+}
-
 interface
 
 {$IFDEF DARWIN}
 
 uses
-  SysUtils, BaseUnix, Unix, pdr_ports;
+  SysUtils, StrUtils, pdr_posix, pdr_ports;
 
 type
   TBreakpointInfo = record
-    Address: QWord;
+    Address: UInt64;
     OriginalByte: Byte;
     {$IFDEF CPUAARCH64}
-    OriginalInsn: Cardinal;      // 4-byte instruction replaced by BRK #0
+    OriginalInsn: UInt32;      // 4-byte instruction replaced by BRK #0
     {$ENDIF}
     Active: Boolean;
   end;
 
   TWatchSlotInfo = record
-    Address: QWord;
+    Address: UInt64;
     Size: Byte;
     Active: Boolean;
     {$IFDEF CPUAARCH64}
-    Control: QWord;              // DBGWCR value (DBGWVR is Address and not 7)
+    Control: UInt64;              // DBGWCR value (DBGWVR is Address and not 7)
     {$ENDIF}
   end;
 
-  TThreadPortArray = array of Cardinal;
+  TThreadPortArray = array of UInt32;
+
+  {$IFDEF CPUAARCH64}
+  { mach/arm/_structs.h: the hardware breakpoint and watchpoint registers }
+  arm_debug_state64_t = record
+    bvr: array[0..15] of UInt64;
+    bcr: array[0..15] of UInt64;
+    wvr: array[0..15] of UInt64;
+    wcr: array[0..15] of UInt64;
+    mdscr_el1: UInt64;
+  end;
+
+  {$ENDIF}
 
   TMacOSMachAdapter = class(TObject, IProcessController)
   private
-    FPID: Integer;
+    FPID: Int;
     FAttached: Boolean;
-    FTaskPort: Cardinal;
-    FThreadPort: Cardinal;
+    FTaskPort: UInt32;
+    FThreadPort: UInt32;
     {$IFDEF CPUAARCH64}
-    FMainThreadPort: Cardinal;     // The task's first thread; FThreadPort is the current one
+    FMainThreadPort: UInt32;     // The task's first thread; FThreadPort is the current one
     {$ENDIF}
-    FExceptionPort: Cardinal;
+    FExceptionPort: UInt32;
     FBreakpoints: array of TBreakpointInfo;
-    FLastBreakpointAddr: QWord;
-    FLastBreakpointRBP: QWord;
+    FLastBreakpointAddr: UInt64;
+    FLastBreakpointRBP: UInt64;
     FCommandLineArgs: array of String;
     FWatchSlots: array[0..3] of TWatchSlotInfo;
-    FLastFiredWatchpoint: Integer;
-    FPendingSignal: Integer;
+    FLastFiredWatchpoint: Int;
+    FPendingSignal: Int;
     FRedirectChildIO: Boolean;     // Accepted for parity with the ptrace adapters
 
-    function FindBreakpoint(Address: QWord): Integer;
+    function FindBreakpoint(Address: UInt64): Int;
     function HandleBreakpointHit: Boolean;
     function GetMainThread: Boolean;
     function SetupExceptionPort: Boolean;
-    function WaitForException(out ExcType: Integer): Boolean;
-    function ReplyToException(ExcType: Integer): Boolean;
+    function WaitForException(out ExcType: Int): Boolean;
+    function ReplyToException(ExcType: Int): Boolean;
     {$IFDEF CPUX86_64}
-    function ReadDebugState(out DR0, DR1, DR2, DR3, DR6, DR7: QWord): Boolean;
-    function WriteDebugState(DR0, DR1, DR2, DR3, DR6, DR7: QWord): Boolean;
+    function ReadDebugState(out DR0, DR1, DR2, DR3, DR6, DR7: UInt64): Boolean;
+    function WriteDebugState(DR0, DR1, DR2, DR3, DR6, DR7: UInt64): Boolean;
     {$ENDIF}
     {$IFDEF CPUAARCH64}
     procedure MarkDetached;
     function AcquireTask: Boolean;
-    function WaitForStop(out Status: cInt): Boolean;
-    function GetExceptionClass(out FaultAddr: QWord): Cardinal;
+    function WaitForStop(out Status: Int32): Boolean;
+    function GetExceptionClass(out FaultAddr: UInt64): UInt32;
     procedure RecordStop;
     function GetThreadList(out Threads: TThreadPortArray): Boolean;
-    procedure ReleaseThreadList(const Threads: TThreadPortArray; Keep: Cardinal);
-    procedure SelectThread(Thread: Cardinal; const Threads: TThreadPortArray);
+    procedure ReleaseThreadList(const Threads: TThreadPortArray; Keep: UInt32);
+    procedure SelectThread(Thread: UInt32; const Threads: TThreadPortArray);
     function MainThreadOnWatchpoint: Boolean;
-    procedure SelectStoppedThread(Sig: Integer);
-    function RawStep(out Status: cInt; Isolate: Boolean): Boolean;
-    function StepOverBreakpointAtPC(out Stepped: Boolean; out Status: cInt): Boolean;
+    procedure SelectStoppedThread(Sig: Int);
+    function RawStep(out Status: Int32; Isolate: Boolean): Boolean;
+    function StepOverBreakpointAtPC(out Stepped: Boolean; out Status: Int32): Boolean;
     function HandleTrap: Boolean;
     procedure BalanceTaskSuspend;
-    function TaskSuspendCount: Integer;
-    function DrainReporters(SignalToDeliver: cInt): Boolean;
-    function ReadDebugState(Thread: Cardinal; out State): Boolean;      // arm_debug_state64_t
-    function WriteDebugState(Thread: Cardinal; const State): Boolean;   // arm_debug_state64_t
+    function TaskSuspendCount: Int;
+    function DrainReporters(SignalToDeliver: Int32): Boolean;
+    function ReadDebugState(Thread: UInt32; out State: arm_debug_state64_t): Boolean;      // arm_debug_state64_t
+    function WriteDebugState(Thread: UInt32; const State: arm_debug_state64_t): Boolean;   // arm_debug_state64_t
     function ApplyWatchpoints(Armed: Boolean): Boolean;
     {$ENDIF}
   public
@@ -107,34 +117,34 @@ type
     destructor Destroy; override;
 
     function Launch(const BinaryPath: String): Boolean;
-    function Attach(PID: Integer): Boolean;
+    function Attach(PID: Int): Boolean;
     function Detach: Boolean;
     function Resume: Boolean;
     function Step: Boolean;
-    function ReadMemory(Address: QWord; Size: Cardinal; out Buffer): Boolean;
-    function WriteMemory(Address: QWord; Size: Cardinal; const Buffer): Boolean;
+    function ReadMemory(Address: UInt64; Size: UInt32; Buffer: Pointer): Boolean;
+    function WriteMemory(Address: UInt64; Size: UInt32; Buffer: Pointer): Boolean;
     function GetCpuArch(): TCpuArch;
     function KillProcess(): Boolean;
     function GetRegisters(out Regs: TRegisters): Boolean;
     function SetRegisters(const Regs: TRegisters): Boolean;
-    function SetBreakpoint(Address: QWord): Boolean;
-    function RemoveBreakpoint(Address: QWord): Boolean;
-    function GetCurrentAddress: QWord;
-    function GetFrameBasePointer: QWord;
-    function GetLastBreakpointAddress: QWord;
-    function GetLastBreakpointRBP: QWord;
+    function SetBreakpoint(Address: UInt64): Boolean;
+    function RemoveBreakpoint(Address: UInt64): Boolean;
+    function GetCurrentAddress: UInt64;
+    function GetFrameBasePointer: UInt64;
+    function GetLastBreakpointAddress: UInt64;
+    function GetLastBreakpointRBP: UInt64;
     function SetCommandLineArgs(const Args: array of String): Boolean;
-    function SetWatchpoint(Address: QWord; Size: Byte;
-      WatchType: TWatchpointType): Integer;
-    function ClearWatchpoint(Slot: Integer): Boolean;
-    function GetFiredWatchpoint: Integer;
-    function InjectCall(MethodAddr, SelfPtr: QWord;
-      ManagedReturn: Boolean; out RetValue: QWord): Boolean;
+    function SetWatchpoint(Address: UInt64; Size: Byte;
+      WatchType: TWatchpointType): Int;
+    function ClearWatchpoint(Slot: Int): Boolean;
+    function GetFiredWatchpoint: Int;
+    function InjectCall(MethodAddr, SelfPtr: UInt64;
+      ManagedReturn: Boolean; out RetValue: UInt64): Boolean;
     function SendInterrupt: Boolean;
-    function GetLoadBase(const BinaryPath: String): QWord;
-    function GetTLSBase: QWord;
+    function GetLoadBase(const BinaryPath: String): UInt64;
+    function GetTLSBase: UInt64;
 
-    property PID: Integer read FPID;
+    property PID: Int read FPID;
     property IsAttached: Boolean read FAttached;
     property RedirectChildIO: Boolean read FRedirectChildIO write FRedirectChildIO;
   end;
@@ -145,7 +155,7 @@ implementation
 
 {$IFDEF DARWIN}
 
-{$IF DEFINED(CPUX86_64) or DEFINED(CPUI386)}
+{$UNDEF PDR_IF_1}{$IFDEF CPUX86_64}{$DEFINE PDR_IF_1}{$ENDIF}{$IFDEF CPUI386}{$DEFINE PDR_IF_1}{$ENDIF}{$IFDEF PDR_IF_1}
 
 const
   { Mach kernel return codes }
@@ -207,100 +217,100 @@ const
   PT_ATTACHEXC  = 14;
 
 type
-  mach_port_t = Cardinal;
-  kern_return_t = Integer;
-  mach_vm_address_t = QWord;
-  mach_vm_size_t = QWord;
-  vm_offset_t = PtrUInt;
-  mach_msg_type_number_t = Cardinal;
-  thread_state_flavor_t = Integer;
+  mach_port_t = UInt32;
+  kern_return_t = Int;
+  mach_vm_address_t = UInt64;
+  mach_vm_size_t = UInt64;
+  vm_offset_t = UInt;
+  mach_msg_type_number_t = UInt32;
+  thread_state_flavor_t = Int;
   thread_act_t = mach_port_t;
   task_t = mach_port_t;
-  exception_mask_t = Cardinal;
-  exception_behavior_t = Integer;
+  exception_mask_t = UInt32;
+  exception_behavior_t = Int;
   thread_state_t = Pointer;
 
   {$IFDEF CPUX86_64}
   x86_thread_state64_t = packed record
-    rax: QWord;
-    rbx: QWord;
-    rcx: QWord;
-    rdx: QWord;
-    rdi: QWord;
-    rsi: QWord;
-    rbp: QWord;
-    rsp: QWord;
-    r8: QWord;
-    r9: QWord;
-    r10: QWord;
-    r11: QWord;
-    r12: QWord;
-    r13: QWord;
-    r14: QWord;
-    r15: QWord;
-    rip: QWord;
-    rflags: QWord;
-    cs: QWord;
-    fs: QWord;
-    gs: QWord;
+    rax: UInt64;
+    rbx: UInt64;
+    rcx: UInt64;
+    rdx: UInt64;
+    rdi: UInt64;
+    rsi: UInt64;
+    rbp: UInt64;
+    rsp: UInt64;
+    r8: UInt64;
+    r9: UInt64;
+    r10: UInt64;
+    r11: UInt64;
+    r12: UInt64;
+    r13: UInt64;
+    r14: UInt64;
+    r15: UInt64;
+    rip: UInt64;
+    rflags: UInt64;
+    cs: UInt64;
+    fs: UInt64;
+    gs: UInt64;
   end;
 
   x86_debug_state64_t = packed record
-    dr0: QWord;
-    dr1: QWord;
-    dr2: QWord;
-    dr3: QWord;
-    dr4: QWord;
-    dr5: QWord;
-    dr6: QWord;
-    dr7: QWord;
+    dr0: UInt64;
+    dr1: UInt64;
+    dr2: UInt64;
+    dr3: UInt64;
+    dr4: UInt64;
+    dr5: UInt64;
+    dr6: UInt64;
+    dr7: UInt64;
   end;
   {$ENDIF}
 
   {$IFDEF CPUI386}
   x86_thread_state32_t = packed record
-    eax: Cardinal;
-    ebx: Cardinal;
-    ecx: Cardinal;
-    edx: Cardinal;
-    edi: Cardinal;
-    esi: Cardinal;
-    ebp: Cardinal;
-    esp: Cardinal;
-    ss: Cardinal;
-    eflags: Cardinal;
-    eip: Cardinal;
-    cs: Cardinal;
-    ds: Cardinal;
-    es: Cardinal;
-    fs: Cardinal;
-    gs: Cardinal;
+    eax: UInt32;
+    ebx: UInt32;
+    ecx: UInt32;
+    edx: UInt32;
+    edi: UInt32;
+    esi: UInt32;
+    ebp: UInt32;
+    esp: UInt32;
+    ss: UInt32;
+    eflags: UInt32;
+    eip: UInt32;
+    cs: UInt32;
+    ds: UInt32;
+    es: UInt32;
+    fs: UInt32;
+    gs: UInt32;
   end;
 
   x86_debug_state32_t = packed record
-    dr0: Cardinal;
-    dr1: Cardinal;
-    dr2: Cardinal;
-    dr3: Cardinal;
-    dr4: Cardinal;
-    dr5: Cardinal;
-    dr6: Cardinal;
-    dr7: Cardinal;
+    dr0: UInt32;
+    dr1: UInt32;
+    dr2: UInt32;
+    dr3: UInt32;
+    dr4: UInt32;
+    dr5: UInt32;
+    dr6: UInt32;
+    dr7: UInt32;
   end;
   {$ENDIF}
 
   { Mach exception message structures }
   mach_msg_header_t = packed record
-    msgh_bits: Cardinal;
-    msgh_size: Cardinal;
+    msgh_bits: UInt32;
+    msgh_size: UInt32;
     msgh_remote_port: mach_port_t;
     msgh_local_port: mach_port_t;
     msgh_voucher_port: mach_port_t;
-    msgh_id: Integer;
+    msgh_id: Int;
   end;
 
 { External Mach kernel functions }
-function task_for_pid(target_tport: mach_port_t; pid: Integer;
+function task_for_pid(target_tport: mach_port_t; pid: Int;
   out t: task_t): kern_return_t; cdecl; external 'c';
 function mach_task_self: mach_port_t; cdecl; external 'c';
 
@@ -311,8 +321,8 @@ function mach_vm_write(target_task: task_t; address: mach_vm_address_t;
   data: vm_offset_t; dataCnt: mach_msg_type_number_t): kern_return_t;
   cdecl; external 'c';
 function mach_vm_protect(target_task: task_t; address: mach_vm_address_t;
-  size: mach_vm_size_t; set_maximum: Integer;
-  new_protection: Integer): kern_return_t; cdecl; external 'c';
+  size: mach_vm_size_t; set_maximum: Int;
+  new_protection: Int): kern_return_t; cdecl; external 'c';
 
 function task_threads(target_task: task_t; out act_list: Pointer;
   out act_listCnt: mach_msg_type_number_t): kern_return_t; cdecl; external 'c';
@@ -331,19 +341,19 @@ function thread_resume(target_act: thread_act_t): kern_return_t;
 function task_set_exception_ports(task: task_t; exception_mask: exception_mask_t;
   new_port: mach_port_t; behavior: exception_behavior_t;
   new_flavor: thread_state_flavor_t): kern_return_t; cdecl; external 'c';
-function mach_port_allocate(task: task_t; right: Integer;
+function mach_port_allocate(task: task_t; right: Int;
   out name: mach_port_t): kern_return_t; cdecl; external 'c';
 function mach_port_insert_right(task: task_t; name: mach_port_t;
-  poly: mach_port_t; polyPoly: Integer): kern_return_t; cdecl; external 'c';
+  poly: mach_port_t; polyPoly: Int): kern_return_t; cdecl; external 'c';
 
-function mach_msg(msg: Pointer; option: Integer; send_size: Cardinal;
-  rcv_size: Cardinal; rcv_name: mach_port_t; timeout: Cardinal;
+function mach_msg(msg: Pointer; option: Int; send_size: UInt32;
+  rcv_size: UInt32; rcv_name: mach_port_t; timeout: UInt32;
   notify: mach_port_t): kern_return_t; cdecl; external 'c';
 
-function ptrace(request: cInt; pid: Integer; addr: Pointer;
-  data: cInt): cInt; cdecl; external 'c' name 'ptrace';
+function ptrace(request: Int32; pid: Int; addr: Pointer;
+  data: Int32): Int32; cdecl; external 'c' name 'ptrace';
 
-function c_setpgid(pid: TPid; pgid: TPid): cInt;
+function c_setpgid(pid: TPid; pgid: TPid): Int32;
   cdecl; external 'c' name 'setpgid';
 
 const
@@ -359,7 +369,7 @@ var
   gWaitingPID: TPid = -1;
   gUserInterrupted: Boolean = False;
 
-procedure HandleSIGINT(Sig: cInt); cdecl;
+procedure HandleSIGINT(Sig: Int32); cdecl;
 begin
   if gWaitingPID > 0 then
     FpKill(gWaitingPID, SIGSTOP);
@@ -370,10 +380,10 @@ end;
 
 constructor TMacOSMachAdapter.Create;
 var
-  I: Integer;
+  I: Int;
   SigAct, OldAct: SigActionRec;
 begin
-  inherited Create;
+  inherited Create();
   FPID := -1;
   FAttached := False;
   FTaskPort := 0;
@@ -386,7 +396,7 @@ begin
   for I := 0 to 3 do
     FWatchSlots[I].Active := False;
 
-  FillChar(SigAct, SizeOf(SigAct), 0);
+  FillByte(SigAct, SizeOf(SigAct), 0);
   SigAct.sa_handler := SigActionHandler(@HandleSIGINT);
   SigAct.sa_flags := SA_RESTART;
   FpSigAction(SIGINT, @SigAct, @OldAct);
@@ -396,7 +406,7 @@ destructor TMacOSMachAdapter.Destroy;
 begin
   if FAttached then
     Detach;
-  inherited Destroy;
+  inherited Destroy();
 end;
 
 type
@@ -462,7 +472,7 @@ begin
   Result := True;
 end;
 
-function TMacOSMachAdapter.WaitForException(out ExcType: Integer): Boolean;
+function TMacOSMachAdapter.WaitForException(out ExcType: Int): Boolean;
 var
   MsgBuf: array[0..1023] of Byte;
   Header: ^mach_msg_header_t;
@@ -471,7 +481,7 @@ begin
   Result := False;
   ExcType := 0;
 
-  FillChar(MsgBuf, SizeOf(MsgBuf), 0);
+  FillByte(MsgBuf, SizeOf(MsgBuf), 0);
   Header := @MsgBuf[0];
 
   KR := mach_msg(Header, MACH_RCV_MSG, 0, SizeOf(MsgBuf),
@@ -488,7 +498,7 @@ begin
   Result := True;
 end;
 
-function TMacOSMachAdapter.ReplyToException(ExcType: Integer): Boolean;
+function TMacOSMachAdapter.ReplyToException(ExcType: Int): Boolean;
 begin
   { In a full implementation, we would construct and send a mach_msg reply.
     For now, we use ptrace(PT_CONTINUE) which also resumes the task. }
@@ -498,9 +508,9 @@ end;
 function TMacOSMachAdapter.Launch(const BinaryPath: String): Boolean;
 var
   ChildPID: TPid;
-  Status: cInt;
+  Status: Int32;
   Args: array of PChar;
-  I: Integer;
+  I: Int;
   KR: kern_return_t;
 begin
   Result := False;
@@ -524,7 +534,7 @@ begin
 
   if ChildPID = -1 then
   begin
-    WriteLn(StdErr, '[ERROR] Failed to fork: ', SysErrorMessage(fpgeterrno));
+    WriteLn(StdErr, '[ERROR] Failed to fork: ', SysErrorMessage(FpGetErrno()));
     Exit;
   end;
 
@@ -547,7 +557,7 @@ begin
 
     FpExecV(PChar(BinaryPath), @Args[0]);
 
-    WriteLn(StdErr, '[ERROR] Child: Failed to exec: ', SysErrorMessage(fpgeterrno));
+    WriteLn(StdErr, '[ERROR] Child: Failed to exec: ', SysErrorMessage(FpGetErrno()));
     fpExit(1);
   end
   else
@@ -560,7 +570,7 @@ begin
     if FpWaitPid(ChildPID, @Status, 0) = -1 then
     begin
       gWaitingPID := -1;
-      WriteLn(StdErr, '[ERROR] Failed to wait for child process: ', SysErrorMessage(fpgeterrno));
+      WriteLn(StdErr, '[ERROR] Failed to wait for child process: ', SysErrorMessage(FpGetErrno()));
       Exit;
     end;
     gWaitingPID := -1;
@@ -604,9 +614,9 @@ begin
   end;
 end;
 
-function TMacOSMachAdapter.Attach(PID: Integer): Boolean;
+function TMacOSMachAdapter.Attach(PID: Int): Boolean;
 var
-  Status: cInt;
+  Status: Int32;
   KR: kern_return_t;
 begin
   Result := False;
@@ -622,14 +632,14 @@ begin
   { Use PT_ATTACHEXC for exception-based debugging }
   if ptrace(PT_ATTACHEXC, FPID, nil, 0) <> 0 then
   begin
-    WriteLn(StdErr, '[ERROR] Failed to attach to process ', PID, ': ', SysErrorMessage(fpgeterrno));
+    WriteLn(StdErr, '[ERROR] Failed to attach to process ', PID, ': ', SysErrorMessage(FpGetErrno()));
     FPID := -1;
     Exit;
   end;
 
   if FpWaitPid(FPID, @Status, 0) = -1 then
   begin
-    WriteLn(StdErr, '[ERROR] Failed to wait for process: ', SysErrorMessage(fpgeterrno));
+    WriteLn(StdErr, '[ERROR] Failed to wait for process: ', SysErrorMessage(FpGetErrno()));
     ptrace(PT_DETACH, FPID, nil, 0);
     FPID := -1;
     Exit;
@@ -658,7 +668,7 @@ end;
 
 function TMacOSMachAdapter.Detach: Boolean;
 var
-  I: Integer;
+  I: Int;
 begin
   Result := False;
 
@@ -682,7 +692,7 @@ begin
 
   if ptrace(PT_DETACH, FPID, Pointer(1), 0) <> 0 then
   begin
-    WriteLn(StdErr, '[ERROR] Failed to detach from process: ', SysErrorMessage(fpgeterrno));
+    WriteLn(StdErr, '[ERROR] Failed to detach from process: ', SysErrorMessage(FpGetErrno()));
     Exit;
   end;
 
@@ -697,16 +707,16 @@ end;
 
 function TMacOSMachAdapter.Resume: Boolean;
 var
-  Status: cInt;
+  Status: Int32;
   WaitResult: TPid;
-  Sig: Integer;
-  SignalToDeliver: cInt;
+  Sig: Int;
+  SignalToDeliver: Int32;
   {$IFDEF CPUX86_64}
-  DR6: QWord;
-  DR0, DR1, DR2, DR3, DR7: QWord;
+  DR6: UInt64;
+  DR0, DR1, DR2, DR3, DR7: UInt64;
   {$ENDIF}
   Regs: TRegisters;
-  WatchSlot: Integer;
+  WatchSlot: Int;
 begin
   Result := False;
   FLastFiredWatchpoint := -1;
@@ -730,7 +740,7 @@ begin
     { macOS: PT_CONTINUE with addr=1 means resume at current PC }
     if ptrace(PT_CONTINUE, FPID, Pointer(1), SignalToDeliver) <> 0 then
     begin
-      WriteLn(StdErr, '[ERROR] Failed to continue process: ', SysErrorMessage(fpgeterrno));
+      WriteLn(StdErr, '[ERROR] Failed to continue process: ', SysErrorMessage(FpGetErrno()));
       Exit;
     end;
 
@@ -742,7 +752,7 @@ begin
     gWaitingPID := -1;
     if WaitResult = -1 then
     begin
-      WriteLn(StdErr, '[ERROR] Failed to wait for process: ', SysErrorMessage(fpgeterrno));
+      WriteLn(StdErr, '[ERROR] Failed to wait for process: ', SysErrorMessage(FpGetErrno()));
       Exit;
     end;
 
@@ -837,11 +847,11 @@ end;
 
 function TMacOSMachAdapter.Step: Boolean;
 var
-  Status: cInt;
+  Status: Int32;
   WaitResult: TPid;
   Regs: TRegisters;
-  Sig: Integer;
-  SignalToDeliver: cInt;
+  Sig: Int;
+  SignalToDeliver: Int32;
 begin
   Result := False;
 
@@ -857,7 +867,7 @@ begin
   begin
     if ptrace(PT_STEP, FPID, Pointer(1), SignalToDeliver) <> 0 then
     begin
-      WriteLn(StdErr, '[ERROR] Failed to single step: ', SysErrorMessage(fpgeterrno));
+      WriteLn(StdErr, '[ERROR] Failed to single step: ', SysErrorMessage(FpGetErrno()));
       Exit;
     end;
 
@@ -869,7 +879,7 @@ begin
     gWaitingPID := -1;
     if WaitResult = -1 then
     begin
-      WriteLn(StdErr, '[ERROR] Failed to wait for step: ', SysErrorMessage(fpgeterrno));
+      WriteLn(StdErr, '[ERROR] Failed to wait for step: ', SysErrorMessage(FpGetErrno()));
       Exit;
     end;
 
@@ -944,8 +954,8 @@ begin
   end;
 end;
 
-function TMacOSMachAdapter.ReadMemory(Address: QWord; Size: Cardinal;
-  out Buffer): Boolean;
+function TMacOSMachAdapter.ReadMemory(Address: UInt64; Size: UInt32;
+  Buffer: Pointer): Boolean;
 var
   OutSize: mach_vm_size_t;
   KR: kern_return_t;
@@ -959,7 +969,7 @@ begin
   end;
 
   KR := mach_vm_read_overwrite(FTaskPort, Address, Size,
-    mach_vm_address_t(@Buffer), OutSize);
+    mach_vm_address_t(Buffer), OutSize);
   if KR <> KERN_SUCCESS then
   begin
     WriteLn(StdErr, '[ERROR] Failed to read memory at $', IntToHex(Address, 16),
@@ -970,8 +980,8 @@ begin
   Result := True;
 end;
 
-function TMacOSMachAdapter.WriteMemory(Address: QWord; Size: Cardinal;
-  const Buffer): Boolean;
+function TMacOSMachAdapter.WriteMemory(Address: UInt64; Size: UInt32;
+  Buffer: Pointer): Boolean;
 var
   KR: kern_return_t;
 begin
@@ -983,13 +993,13 @@ begin
     Exit;
   end;
 
-  KR := mach_vm_write(FTaskPort, Address, vm_offset_t(@Buffer), Size);
+  KR := mach_vm_write(FTaskPort, Address, vm_offset_t(Buffer), Size);
   if KR <> KERN_SUCCESS then
   begin
     { Try making the page writable first (code pages are read-only) }
-    mach_vm_protect(FTaskPort, Address and not QWord($FFF), $1000, 0,
+    mach_vm_protect(FTaskPort, Address and not UInt64($FFF), $1000, 0,
                     3 { VM_PROT_READ or VM_PROT_WRITE });
-    KR := mach_vm_write(FTaskPort, Address, vm_offset_t(@Buffer), Size);
+    KR := mach_vm_write(FTaskPort, Address, vm_offset_t(Buffer), Size);
     if KR <> KERN_SUCCESS then
     begin
       WriteLn(StdErr, '[ERROR] Failed to write memory at $', IntToHex(Address, 16),
@@ -1021,7 +1031,7 @@ begin
     Exit;
   end;
 
-  FillChar(State, SizeOf(State), 0);
+  FillByte(State, SizeOf(State), 0);
 
   {$IFDEF CPUX86_64}
   Count := x86_THREAD_STATE64_COUNT;
@@ -1095,7 +1105,7 @@ begin
   end;
 
   { Get current state first to preserve segment registers }
-  FillChar(State, SizeOf(State), 0);
+  FillByte(State, SizeOf(State), 0);
   {$IFDEF CPUX86_64}
   Count := x86_THREAD_STATE64_COUNT;
   thread_get_state(FThreadPort, x86_THREAD_STATE64, @State, Count);
@@ -1159,10 +1169,10 @@ end;
 function TMacOSMachAdapter.HandleBreakpointHit: Boolean;
 var
   Regs: TRegisters;
-  BreakpointAddr: QWord;
-  Idx: Integer;
+  BreakpointAddr: UInt64;
+  Idx: Int;
   OrigByte, TrapByte: Byte;
-  Status: cInt;
+  Status: Int32;
 begin
   Result := False;
 
@@ -1213,7 +1223,7 @@ begin
 
   { Restore original byte }
   OrigByte := FBreakpoints[Idx].OriginalByte;
-  if not WriteMemory(BreakpointAddr, 1, OrigByte) then
+  if not WriteMemory(BreakpointAddr, 1, @OrigByte) then
   begin
     WriteLn(StdErr, '[ERROR] Failed to restore original instruction');
     Exit;
@@ -1234,7 +1244,7 @@ begin
 
   { Re-insert the breakpoint }
   TrapByte := $CC;
-  if not WriteMemory(BreakpointAddr, 1, TrapByte) then
+  if not WriteMemory(BreakpointAddr, 1, @TrapByte) then
   begin
     WriteLn(StdErr, '[ERROR] Failed to re-insert breakpoint');
     Exit;
@@ -1243,9 +1253,9 @@ begin
   Result := True;
 end;
 
-function TMacOSMachAdapter.FindBreakpoint(Address: QWord): Integer;
+function TMacOSMachAdapter.FindBreakpoint(Address: UInt64): Int;
 var
-  I: Integer;
+  I: Int;
 begin
   Result := -1;
   for I := 0 to High(FBreakpoints) do
@@ -1255,10 +1265,10 @@ begin
   end;
 end;
 
-function TMacOSMachAdapter.SetBreakpoint(Address: QWord): Boolean;
+function TMacOSMachAdapter.SetBreakpoint(Address: UInt64): Boolean;
 var
   OrigByte, TrapByte: Byte;
-  Idx: Integer;
+  Idx: Int;
   BpInfo: TBreakpointInfo;
 begin
   Result := False;
@@ -1280,7 +1290,7 @@ begin
     else
     begin
       TrapByte := $CC;
-      if not WriteMemory(Address, 1, TrapByte) then
+      if not WriteMemory(Address, 1, @TrapByte) then
       begin
         WriteLn(StdErr, '[ERROR] Failed to reactivate breakpoint');
         Exit(False);
@@ -1292,7 +1302,7 @@ begin
     end;
   end;
 
-  if not ReadMemory(Address, 1, OrigByte) then
+  if not ReadMemory(Address, 1, @OrigByte) then
   begin
     WriteLn(StdErr, '[ERROR] Failed to read memory for breakpoint');
     Exit;
@@ -1303,7 +1313,7 @@ begin
   BpInfo.Active := True;
 
   TrapByte := $CC;
-  if not WriteMemory(Address, 1, TrapByte) then
+  if not WriteMemory(Address, 1, @TrapByte) then
   begin
     WriteLn(StdErr, '[ERROR] Failed to set breakpoint');
     Exit;
@@ -1317,9 +1327,9 @@ begin
   Result := True;
 end;
 
-function TMacOSMachAdapter.RemoveBreakpoint(Address: QWord): Boolean;
+function TMacOSMachAdapter.RemoveBreakpoint(Address: UInt64): Boolean;
 var
-  Idx: Integer;
+  Idx: Int;
 begin
   Result := False;
 
@@ -1342,7 +1352,7 @@ begin
     Exit(True);
   end;
 
-  if not WriteMemory(Address, 1, FBreakpoints[Idx].OriginalByte) then
+  if not WriteMemory(Address, 1, @FBreakpoints[Idx].OriginalByte) then
   begin
     WriteLn(StdErr, '[ERROR] Failed to remove breakpoint');
     Exit;
@@ -1355,7 +1365,7 @@ begin
   Result := True;
 end;
 
-function TMacOSMachAdapter.GetCurrentAddress: QWord;
+function TMacOSMachAdapter.GetCurrentAddress: UInt64;
 var
   Regs: TRegisters;
 begin
@@ -1370,7 +1380,7 @@ begin
   {$ENDIF}
 end;
 
-function TMacOSMachAdapter.GetFrameBasePointer: QWord;
+function TMacOSMachAdapter.GetFrameBasePointer: UInt64;
 var
   Regs: TRegisters;
 begin
@@ -1385,26 +1395,26 @@ begin
   {$ENDIF}
 end;
 
-function TMacOSMachAdapter.GetLastBreakpointAddress: QWord;
+function TMacOSMachAdapter.GetLastBreakpointAddress: UInt64;
 begin
   Result := FLastBreakpointAddr;
 end;
 
-function TMacOSMachAdapter.GetLastBreakpointRBP: QWord;
+function TMacOSMachAdapter.GetLastBreakpointRBP: UInt64;
 begin
   Result := FLastBreakpointRBP;
 end;
 
 function TMacOSMachAdapter.SetCommandLineArgs(const Args: array of String): Boolean;
 var
-  I: Integer;
+  I: Int;
 begin
   SetLength(FCommandLineArgs, Length(Args));
   for I := 0 to High(Args) do
     FCommandLineArgs[I] := Args[I];
 
   if Length(Args) > 0 then
-    WriteLn(StdErr, '[INFO] Set command-line arguments: ', String.Join(' ', Args));
+    WriteLn(StdErr, '[INFO] Set command-line arguments: ', JoinStr(' ', Args));
 
   Result := True;
 end;
@@ -1412,14 +1422,14 @@ end;
 { Debug register access via thread_get_state/thread_set_state }
 
 {$IFDEF CPUX86_64}
-function TMacOSMachAdapter.ReadDebugState(out DR0, DR1, DR2, DR3, DR6, DR7: QWord): Boolean;
+function TMacOSMachAdapter.ReadDebugState(out DR0, DR1, DR2, DR3, DR6, DR7: UInt64): Boolean;
 var
   State: x86_debug_state64_t;
   Count: mach_msg_type_number_t;
   KR: kern_return_t;
 begin
   Result := False;
-  FillChar(State, SizeOf(State), 0);
+  FillByte(State, SizeOf(State), 0);
   Count := x86_DEBUG_STATE64_COUNT;
   KR := thread_get_state(FThreadPort, x86_DEBUG_STATE64, @State, Count);
   if KR <> KERN_SUCCESS then
@@ -1433,14 +1443,14 @@ begin
   Result := True;
 end;
 
-function TMacOSMachAdapter.WriteDebugState(DR0, DR1, DR2, DR3, DR6, DR7: QWord): Boolean;
+function TMacOSMachAdapter.WriteDebugState(DR0, DR1, DR2, DR3, DR6, DR7: UInt64): Boolean;
 var
   State: x86_debug_state64_t;
   Count: mach_msg_type_number_t;
   KR: kern_return_t;
 begin
   Result := False;
-  FillChar(State, SizeOf(State), 0);
+  FillByte(State, SizeOf(State), 0);
   State.dr0 := DR0;
   State.dr1 := DR1;
   State.dr2 := DR2;
@@ -1453,14 +1463,14 @@ begin
 end;
 {$ENDIF}
 
-function TMacOSMachAdapter.SetWatchpoint(Address: QWord; Size: Byte;
-  WatchType: TWatchpointType): Integer;
+function TMacOSMachAdapter.SetWatchpoint(Address: UInt64; Size: Byte;
+  WatchType: TWatchpointType): Int;
 {$IFDEF CPUX86_64}
 var
-  Slot: Integer;
-  DR0, DR1, DR2, DR3, DR6, DR7: QWord;
-  EnableBit, CondBits, LenBits: QWord;
-  LenCode, CondCode: QWord;
+  Slot: Int;
+  DR0, DR1, DR2, DR3, DR6, DR7: UInt64;
+  EnableBit, CondBits, LenBits: UInt64;
+  LenCode, CondCode: UInt64;
 begin
   Result := -1;
 
@@ -1515,7 +1525,7 @@ begin
     3: DR3 := Address;
   end;
 
-  EnableBit := QWord(1) shl (2 * Slot);
+  EnableBit := UInt64(1) shl (2 * Slot);
   CondBits := CondCode shl (16 + 4 * Slot);
   LenBits := LenCode shl (18 + 4 * Slot);
   DR7 := DR7 or EnableBit or CondBits or LenBits;
@@ -1544,11 +1554,11 @@ begin
 end;
 {$ENDIF}
 
-function TMacOSMachAdapter.ClearWatchpoint(Slot: Integer): Boolean;
+function TMacOSMachAdapter.ClearWatchpoint(Slot: Int): Boolean;
 {$IFDEF CPUX86_64}
 var
-  DR0, DR1, DR2, DR3, DR6, DR7: QWord;
-  Mask: QWord;
+  DR0, DR1, DR2, DR3, DR6, DR7: UInt64;
+  Mask: UInt64;
 begin
   Result := False;
 
@@ -1578,7 +1588,7 @@ begin
     3: DR3 := 0;
   end;
 
-  Mask := not (QWord($3) shl (2 * Slot) or QWord($F) shl (16 + 4 * Slot));
+  Mask := not (UInt64($3) shl (2 * Slot) or UInt64($F) shl (16 + 4 * Slot));
   DR7 := DR7 and Mask;
 
   if not WriteDebugState(DR0, DR1, DR2, DR3, 0, DR7) then
@@ -1601,27 +1611,27 @@ begin
 end;
 {$ENDIF}
 
-function TMacOSMachAdapter.GetFiredWatchpoint: Integer;
+function TMacOSMachAdapter.GetFiredWatchpoint: Int;
 begin
   Result := FLastFiredWatchpoint;
 end;
 
-function TMacOSMachAdapter.InjectCall(MethodAddr, SelfPtr: QWord;
-  ManagedReturn: Boolean; out RetValue: QWord): Boolean;
+function TMacOSMachAdapter.InjectCall(MethodAddr, SelfPtr: UInt64;
+  ManagedReturn: Boolean; out RetValue: UInt64): Boolean;
 {$IFDEF CPUX86_64}
 const
   MAX_ITERATIONS = 1000;
 var
   SavedRegs, NewRegs, RetRegs: TRegisters;
-  SentinelAddr: QWord;
+  SentinelAddr: UInt64;
   OrigByte, TrapByte: Byte;
-  NewRSP, ResultBufAddr: QWord;
-  ReturnAddr: QWord;
-  ZeroBuf: QWord;
-  Status: cInt;
-  Iterations: Integer;
-  StoppedAddr: QWord;
-  BpIdx: Integer;
+  NewRSP, ResultBufAddr: UInt64;
+  ReturnAddr: UInt64;
+  ZeroBuf: UInt64;
+  Status: Int32;
+  Iterations: Int;
+  StoppedAddr: UInt64;
+  BpIdx: Int;
 begin
   Result := False;
   RetValue := 0;
@@ -1640,40 +1650,40 @@ begin
 
   SentinelAddr := SavedRegs.PC;
 
-  if not ReadMemory(SentinelAddr, 1, OrigByte) then
+  if not ReadMemory(SentinelAddr, 1, @OrigByte) then
   begin
     WriteLn(StdErr, '[ERROR] InjectCall: failed to read memory at sentinel');
     Exit;
   end;
 
   TrapByte := $CC;
-  if not WriteMemory(SentinelAddr, 1, TrapByte) then
+  if not WriteMemory(SentinelAddr, 1, @TrapByte) then
   begin
     WriteLn(StdErr, '[ERROR] InjectCall: failed to write INT3 sentinel');
     Exit;
   end;
 
-  NewRSP := (SavedRegs.SP - 128 - 8) and QWord($FFFFFFFFFFFFFFF0);
+  NewRSP := (SavedRegs.SP - 128 - 8) and UInt64($FFFFFFFFFFFFFFF0);
 
   ResultBufAddr := 0;
   if ManagedReturn then
   begin
     ResultBufAddr := NewRSP - 8;
-    NewRSP := (NewRSP - 16) and QWord($FFFFFFFFFFFFFFF0);
+    NewRSP := (NewRSP - 16) and UInt64($FFFFFFFFFFFFFFF0);
     ZeroBuf := 0;
-    if not WriteMemory(ResultBufAddr, 8, ZeroBuf) then
+    if not WriteMemory(ResultBufAddr, 8, @ZeroBuf) then
     begin
       WriteLn(StdErr, '[ERROR] InjectCall: failed to zero result buffer');
-      WriteMemory(SentinelAddr, 1, OrigByte);
+      WriteMemory(SentinelAddr, 1, @OrigByte);
       Exit;
     end;
   end;
 
   ReturnAddr := SentinelAddr;
-  if not WriteMemory(NewRSP, 8, ReturnAddr) then
+  if not WriteMemory(NewRSP, 8, @ReturnAddr) then
   begin
     WriteLn(StdErr, '[ERROR] InjectCall: failed to write return address');
-    WriteMemory(SentinelAddr, 1, OrigByte);
+    WriteMemory(SentinelAddr, 1, @OrigByte);
     Exit;
   end;
 
@@ -1688,7 +1698,7 @@ begin
   if not SetRegisters(NewRegs) then
   begin
     WriteLn(StdErr, '[ERROR] InjectCall: failed to set registers');
-    WriteMemory(SentinelAddr, 1, OrigByte);
+    WriteMemory(SentinelAddr, 1, @OrigByte);
     Exit;
   end;
 
@@ -1743,11 +1753,11 @@ begin
                 IntToHex(StoppedAddr, 16), ' — stepping past');
       RetRegs.PC := StoppedAddr;
       SetRegisters(RetRegs);
-      WriteMemory(StoppedAddr, 1, FBreakpoints[BpIdx].OriginalByte);
+      WriteMemory(StoppedAddr, 1, @FBreakpoints[BpIdx].OriginalByte);
       ptrace(PT_STEP, FPID, Pointer(1), 0);
       FpWaitPid(FPID, @Status, 0);
       TrapByte := $CC;
-      WriteMemory(StoppedAddr, 1, TrapByte);
+      WriteMemory(StoppedAddr, 1, @TrapByte);
     end
     else
     begin
@@ -1762,7 +1772,7 @@ begin
   if Iterations >= MAX_ITERATIONS then
     WriteLn(StdErr, '[ERROR] InjectCall: timeout — iteration limit reached');
 
-  WriteMemory(SentinelAddr, 1, OrigByte);
+  WriteMemory(SentinelAddr, 1, @OrigByte);
   SetRegisters(SavedRegs);
 
   if gVerbose and Result then
@@ -1785,21 +1795,21 @@ begin
   Result := True;
 end;
 
-function TMacOSMachAdapter.GetLoadBase(const BinaryPath: String): QWord;
+function TMacOSMachAdapter.GetLoadBase(const BinaryPath: String): UInt64;
 begin
   { TODO: Use task_info(TASK_DYLD_INFO) and parse the Mach-O load commands
     to determine the actual ASLR slide for macOS binaries. }
   Result := 0;
 end;
 
-function TMacOSMachAdapter.GetTLSBase: QWord;
+function TMacOSMachAdapter.GetTLSBase: UInt64;
 begin
   { TODO: Use thread_get_state with x86_THREAD_STATE64 to read fs_base,
     or read the TLS base from the thread's Mach port — untested. }
   Result := 0;
 end;
 
-{$ELSEIF DEFINED(CPUAARCH64)}
+{$ELSE}{$IFDEF CPUAARCH64}
 
 { ====================================================================
   AArch64 (Apple Silicon)
@@ -1848,8 +1858,8 @@ const
   ESR_EC_BRK                 = $3C;
 
   { BRK #0, and the mask matching BRK #imm16 }
-  BRK_INSN = Cardinal($D4200000);
-  BRK_MASK = Cardinal($FFE0001F);
+  BRK_INSN = UInt32($D4200000);
+  BRK_MASK = UInt32($FFE0001F);
 
   { MDSCR_EL1.SS: software step of one instruction }
   MDSCR_SS = 1;
@@ -1868,7 +1878,7 @@ const
   MATTR_CACHE           = 1;
   MATTR_VAL_CACHE_FLUSH = 6;
 
-  MH_MAGIC_64    = Cardinal($FEEDFACF);
+  MH_MAGIC_64    = UInt32($FEEDFACF);
   MH_EXECUTE     = 2;
   LC_SEGMENT_64  = $19;
 
@@ -1898,76 +1908,68 @@ const
   PT_DETACH   = 11;
 
 type
-  mach_port_t = Cardinal;
-  kern_return_t = Integer;
-  mach_vm_address_t = QWord;
-  mach_vm_size_t = QWord;
-  mach_msg_type_number_t = Cardinal;
+  mach_port_t = UInt32;
+  kern_return_t = Int;
+  mach_vm_address_t = UInt64;
+  mach_vm_size_t = UInt64;
+  mach_msg_type_number_t = UInt32;
   PMachPortT = ^mach_port_t;
 
   arm_thread_state64_t = record
-    x: array[0..28] of QWord;
-    fp: QWord;
-    lr: QWord;
-    sp: QWord;
-    pc: QWord;
-    cpsr: Cardinal;
-    flags: Cardinal;
+    x: array[0..28] of UInt64;
+    fp: UInt64;
+    lr: UInt64;
+    sp: UInt64;
+    pc: UInt64;
+    cpsr: UInt32;
+    flags: UInt32;
   end;
 
   arm_exception_state64_t = record
-    far: QWord;
-    esr: Cardinal;
-    exception: Cardinal;
-  end;
-
-  arm_debug_state64_t = record
-    bvr: array[0..15] of QWord;
-    bcr: array[0..15] of QWord;
-    wvr: array[0..15] of QWord;
-    wcr: array[0..15] of QWord;
-    mdscr_el1: QWord;
+    far: UInt64;
+    esr: UInt32;
+    exception: UInt32;
   end;
 
   { #pragma pack(4) in mach/vm_region.h }
   vm_region_basic_info_64_t = packed record
-    protection: Integer;
-    max_protection: Integer;
-    inheritance: Cardinal;
-    shared: Cardinal;
-    reserved: Cardinal;
-    offset: QWord;
-    behavior: Integer;
-    user_wired_count: Word;
-    pad: Word;
+    protection: Int;
+    max_protection: Int;
+    inheritance: UInt32;
+    shared: UInt32;
+    reserved: UInt32;
+    offset: UInt64;
+    behavior: Int;
+    user_wired_count: UInt16;
+    pad: UInt16;
   end;
 
   mach_header_64_t = record
-    magic: Cardinal;
-    cputype: Integer;
-    cpusubtype: Integer;
-    filetype: Cardinal;
-    ncmds: Cardinal;
-    sizeofcmds: Cardinal;
-    flags: Cardinal;
-    reserved: Cardinal;
+    magic: UInt32;
+    cputype: Int;
+    cpusubtype: Int;
+    filetype: UInt32;
+    ncmds: UInt32;
+    sizeofcmds: UInt32;
+    flags: UInt32;
+    reserved: UInt32;
   end;
 
   segment_command_64_t = record
-    cmd: Cardinal;
-    cmdsize: Cardinal;
-    segname: array[0..15] of Char;
-    vmaddr: QWord;
-    vmsize: QWord;
-    fileoff: QWord;
-    filesize: QWord;
-    maxprot: Integer;
-    initprot: Integer;
-    nsects: Cardinal;
-    flags: Cardinal;
+    cmd: UInt32;
+    cmdsize: UInt32;
+    segname: array[0..15] of Byte;
+    vmaddr: UInt64;
+    vmsize: UInt64;
+    fileoff: UInt64;
+    filesize: UInt64;
+    maxprot: Int;
+    initprot: Int;
+    nsects: UInt32;
+    flags: UInt32;
   end;
 
-function task_for_pid(target_tport: mach_port_t; pid: Integer;
+function task_for_pid(target_tport: mach_port_t; pid: Int;
   out t: mach_port_t): kern_return_t; cdecl; external 'c';
 function mach_task_self: mach_port_t; cdecl; external 'c';
 function mach_error_string(error_value: kern_return_t): PChar; cdecl; external 'c';
@@ -1975,40 +1977,40 @@ function mach_vm_read_overwrite(target_task: mach_port_t; address: mach_vm_addre
   size: mach_vm_size_t; data: mach_vm_address_t;
   out outsize: mach_vm_size_t): kern_return_t; cdecl; external 'c';
 function mach_vm_write(target_task: mach_port_t; address: mach_vm_address_t;
-  data: PtrUInt; dataCnt: mach_msg_type_number_t): kern_return_t; cdecl; external 'c';
+  data: UInt; dataCnt: mach_msg_type_number_t): kern_return_t; cdecl; external 'c';
 function mach_vm_protect(target_task: mach_port_t; address: mach_vm_address_t;
-  size: mach_vm_size_t; set_maximum: Integer;
-  new_protection: Integer): kern_return_t; cdecl; external 'c';
+  size: mach_vm_size_t; set_maximum: Int;
+  new_protection: Int): kern_return_t; cdecl; external 'c';
 function mach_vm_region(target_task: mach_port_t; var address: mach_vm_address_t;
-  var size: mach_vm_size_t; flavor: Integer; info: Pointer;
+  var size: mach_vm_size_t; flavor: Int; info: Pointer;
   var infoCnt: mach_msg_type_number_t;
   out object_name: mach_port_t): kern_return_t; cdecl; external 'c';
-function vm_machine_attribute(target_task: mach_port_t; address: PtrUInt;
-  size: PtrUInt; attribute: Cardinal; var value: Integer): kern_return_t;
+function vm_machine_attribute(target_task: mach_port_t; address: UInt;
+  size: UInt; attribute: UInt32; var value: Int): kern_return_t;
   cdecl; external 'c';
-function vm_deallocate(target_task: mach_port_t; address: PtrUInt;
-  size: PtrUInt): kern_return_t; cdecl; external 'c';
+function vm_deallocate(target_task: mach_port_t; address: UInt;
+  size: UInt): kern_return_t; cdecl; external 'c';
 function task_threads(target_task: mach_port_t; out act_list: Pointer;
   out act_listCnt: mach_msg_type_number_t): kern_return_t; cdecl; external 'c';
-function thread_get_state(target_act: mach_port_t; flavor: Integer;
+function thread_get_state(target_act: mach_port_t; flavor: Int;
   old_state: Pointer;
   var old_stateCnt: mach_msg_type_number_t): kern_return_t; cdecl; external 'c';
-function thread_set_state(target_act: mach_port_t; flavor: Integer;
+function thread_set_state(target_act: mach_port_t; flavor: Int;
   new_state: Pointer;
   new_stateCnt: mach_msg_type_number_t): kern_return_t; cdecl; external 'c';
 function thread_suspend(target_act: mach_port_t): kern_return_t; cdecl; external 'c';
 function thread_resume(target_act: mach_port_t): kern_return_t; cdecl; external 'c';
-function task_info(target_task: mach_port_t; flavor: Integer; info: Pointer;
+function task_info(target_task: mach_port_t; flavor: Int; info: Pointer;
   var count: mach_msg_type_number_t): kern_return_t; cdecl; external 'c';
 function task_resume(target_task: mach_port_t): kern_return_t; cdecl; external 'c';
-function thread_info(target_act: mach_port_t; flavor: Integer; info: Pointer;
+function thread_info(target_act: mach_port_t; flavor: Int; info: Pointer;
   var count: mach_msg_type_number_t): kern_return_t; cdecl; external 'c';
 function mach_port_deallocate(task: mach_port_t;
   name: mach_port_t): kern_return_t; cdecl; external 'c';
 
-function ptrace(request: cInt; pid: TPid; addr: Pointer;
-  data: cInt): cInt; cdecl; external 'c' name 'ptrace';
-function c_setpgid(pid: TPid; pgid: TPid): cInt;
+function ptrace(request: Int32; pid: TPid; addr: Pointer;
+  data: Int32): Int32; cdecl; external 'c' name 'ptrace';
+function c_setpgid(pid: TPid; pgid: TPid): Int32;
   cdecl; external 'c' name 'setpgid';
 
 var
@@ -2016,14 +2018,14 @@ var
   gWaitingPID: TPid = -1;
   gUserInterrupted: Boolean = False;
 
-procedure HandleSIGINT(Sig: cInt); cdecl;
+procedure HandleSIGINT(Sig: Int32); cdecl;
 begin
   if gWaitingPID > 0 then
     FpKill(gWaitingPID, SIGSTOP);
   gUserInterrupted := True;
 end;
 
-function IsStopSignal(Sig: Integer): Boolean;
+function IsStopSignal(Sig: Int): Boolean;
 begin
   { Signals that indicate a real problem — stop and report to user }
   case Sig of
@@ -2034,7 +2036,7 @@ begin
   end;
 end;
 
-function SignalName(Sig: Integer): String;
+function SignalName(Sig: Int): String;
 begin
   case Sig of
     SIGHUP:  Result := 'SIGHUP';
@@ -2061,10 +2063,10 @@ end;
 
 constructor TMacOSMachAdapter.Create;
 var
-  I: Integer;
+  I: Int;
   SigAct, OldAct: SigActionRec;
 begin
-  inherited Create;
+  inherited Create();
   FPID := -1;
   FAttached := False;
   FTaskPort := 0;
@@ -2080,7 +2082,7 @@ begin
     FWatchSlots[I].Active := False;
 
   { Install SIGINT handler so Ctrl+C interrupts the tracee instead of killing pdr }
-  FillChar(SigAct, SizeOf(SigAct), 0);
+  FillByte(SigAct, SizeOf(SigAct), 0);
   SigAct.sa_handler := SigActionHandler(@HandleSIGINT);
   SigAct.sa_flags := SA_RESTART;
   FpSigAction(SIGINT, @SigAct, @OldAct);
@@ -2089,22 +2091,22 @@ end;
 destructor TMacOSMachAdapter.Destroy;
 begin
   if FAttached then
-    Detach;
-  inherited Destroy;
+    Detach();
+  inherited Destroy();
 end;
 
 procedure TMacOSMachAdapter.MarkDetached;
 var
-  I: Integer;
+  I: Int;
 begin
   { Drop the rights held on the current and main threads and on the task;
     the names may already be dead, which mach_port_deallocate accepts. }
   if (FThreadPort <> 0) and (FThreadPort <> FMainThreadPort) then
-    mach_port_deallocate(mach_task_self, FThreadPort);
+    mach_port_deallocate(mach_task_self(), FThreadPort);
   if FMainThreadPort <> 0 then
-    mach_port_deallocate(mach_task_self, FMainThreadPort);
+    mach_port_deallocate(mach_task_self(), FMainThreadPort);
   if FTaskPort <> 0 then
-    mach_port_deallocate(mach_task_self, FTaskPort);
+    mach_port_deallocate(mach_task_self(), FTaskPort);
   FAttached := False;
   FPID := -1;
   FTaskPort := 0;
@@ -2123,7 +2125,7 @@ var
   ThreadList: Pointer;
   ThreadCount: mach_msg_type_number_t;
   KR: kern_return_t;
-  I: Integer;
+  I: Int;
 begin
   Result := False;
   Threads := nil;
@@ -2138,32 +2140,32 @@ begin
   end;
 
   SetLength(Threads, ThreadCount);
-  for I := 0 to Integer(ThreadCount) - 1 do
-    Threads[I] := PMachPortT(ThreadList)[I];
-  vm_deallocate(mach_task_self, PtrUInt(ThreadList),
-                ThreadCount * SizeOf(mach_port_t));
+  for I := 0 to Int(ThreadCount) - 1 do
+    Threads[I] := (PMachPortT(ThreadList) + I)^;
+  vm_deallocate(mach_task_self(), UInt(ThreadList),
+                UInt64(ThreadCount * SizeOf(mach_port_t)));
   Result := True;
 end;
 
 { Give back the rights GetThreadList took, except Keep's, which the caller
   now holds. }
 procedure TMacOSMachAdapter.ReleaseThreadList(const Threads: TThreadPortArray;
-  Keep: Cardinal);
+  Keep: UInt32);
 var
-  I: Integer;
+  I: Int;
 begin
   for I := 0 to High(Threads) do
     if (Keep = 0) or (Threads[I] <> Keep) then
-      mach_port_deallocate(mach_task_self, Threads[I]);
+      mach_port_deallocate(mach_task_self(), Threads[I]);
 end;
 
 { Make Thread (one of Threads) the current thread and release the list.
   One right is held on FMainThreadPort for the whole session, and one on
   FThreadPort while it is another thread. }
-procedure TMacOSMachAdapter.SelectThread(Thread: Cardinal;
+procedure TMacOSMachAdapter.SelectThread(Thread: UInt32;
   const Threads: TThreadPortArray);
 var
-  Previous: Cardinal;
+  Previous: UInt32;
 begin
   if (Thread = FThreadPort) or (Thread = FMainThreadPort) then
     ReleaseThreadList(Threads, 0)
@@ -2175,7 +2177,7 @@ begin
   Previous := FThreadPort;
   FThreadPort := Thread;
   if (Previous <> 0) and (Previous <> FMainThreadPort) then
-    mach_port_deallocate(mach_task_self, Previous);
+    mach_port_deallocate(mach_task_self(), Previous);
   if gVerbose then
     WriteLn(StdErr, '[DEBUG] Current thread is now port ', FThreadPort);
 end;
@@ -2185,8 +2187,8 @@ function TMacOSMachAdapter.MainThreadOnWatchpoint: Boolean;
 var
   ExcState: arm_exception_state64_t;
   Count: mach_msg_type_number_t;
-  I: Integer;
-  EC: Cardinal;
+  I: Int;
+  EC: UInt32;
 begin
   Result := False;
   for I := 0 to 3 do
@@ -2195,7 +2197,7 @@ begin
   if not Result then
     Exit;
 
-  FillChar(ExcState, SizeOf(ExcState), 0);
+  FillByte(ExcState, SizeOf(ExcState), 0);
   Count := ARM_EXCEPTION_STATE64_COUNT;
   if thread_get_state(FMainThreadPort, ARM_EXCEPTION_STATE64, @ExcState, Count) <> KERN_SUCCESS then
     Exit(False);
@@ -2228,15 +2230,15 @@ const
   TH_STATE_WAITING = 3;
   DrainPause: TTimeSpec = (tv_sec: 0; tv_nsec: 1000000);
 
-function TMacOSMachAdapter.TaskSuspendCount: Integer;
+function TMacOSMachAdapter.TaskSuspendCount: Int;
 var
-  Info: array[0..15] of Integer;
+  Info: array[0..15] of Int;
   Count: mach_msg_type_number_t;
 begin
   Result := 1;
   if FTaskPort = 0 then
     Exit;
-  FillChar(Info, SizeOf(Info), 0);
+  FillByte(Info, SizeOf(Info), 0);
   Count := MACH_TASK_BASIC_INFO_COUNT;
   if task_info(FTaskPort, MACH_TASK_BASIC_INFO, @Info[0], Count) = KERN_SUCCESS then
     Result := Info[11];
@@ -2245,9 +2247,9 @@ end;
 { Before a detach no thread is held: just take back the extra suspensions. }
 procedure TMacOSMachAdapter.BalanceTaskSuspend;
 var
-  Extra: Integer;
+  Extra: Int;
 begin
-  Extra := TaskSuspendCount - 1;
+  Extra := TaskSuspendCount() - 1;
   while Extra > 0 do
   begin
     if task_resume(FTaskPort) <> KERN_SUCCESS then
@@ -2259,17 +2261,17 @@ end;
 { Resume a stop that more than one thread reported, as above.  False when
   only one did: the caller resumes with ptrace as usual.  Threads the
   caller Mach-suspended stay suspended. }
-function TMacOSMachAdapter.DrainReporters(SignalToDeliver: cInt): Boolean;
+function TMacOSMachAdapter.DrainReporters(SignalToDeliver: Int32): Boolean;
 var
   Threads, Sleepers: TThreadPortArray;
-  I, Extra, Tries: Integer;
+  I, Extra, Tries: Int;
   ExcState: arm_exception_state64_t;
-  Info: array[0..15] of Integer;
+  Info: array[0..15] of Int;
   Count: mach_msg_type_number_t;
   Waiting: Boolean;
 begin
   Result := False;
-  Extra := TaskSuspendCount - 1;
+  Extra := TaskSuspendCount() - 1;
   if Extra <= 0 then
     Exit;
   if not GetThreadList(Threads) then
@@ -2282,7 +2284,7 @@ begin
     Sleepers := nil;
     for I := 0 to High(Threads) do
     begin
-      FillChar(ExcState, SizeOf(ExcState), 0);
+      FillByte(ExcState, SizeOf(ExcState), 0);
       Count := ARM_EXCEPTION_STATE64_COUNT;
       if (thread_get_state(Threads[I], ARM_EXCEPTION_STATE64, @ExcState, Count) = KERN_SUCCESS) and
          ((ExcState.esr shr 26) = ESR_EC_BRK) then
@@ -2301,7 +2303,7 @@ begin
       Dec(Extra);
     end;
     if ptrace(PT_CONTINUE, FPID, Pointer(1), SignalToDeliver) <> 0 then
-      WriteLn(StdErr, '[ERROR] Failed to continue process: ', SysErrorMessage(fpgeterrno));
+      WriteLn(StdErr, '[ERROR] Failed to continue process: ', SysErrorMessage(FpGetErrno()));
 
     { Wait, up to about a second, until no sleeper still waits }
     Tries := 0;
@@ -2309,7 +2311,7 @@ begin
       Waiting := False;
       for I := 0 to High(Sleepers) do
       begin
-        FillChar(Info, SizeOf(Info), 0);
+        FillByte(Info, SizeOf(Info), 0);
         Count := THREAD_BASIC_INFO_COUNT;
         if (thread_info(Sleepers[I], THREAD_BASIC_INFO, @Info[0], Count) = KERN_SUCCESS) and
            (Info[5] = TH_STATE_WAITING) then
@@ -2343,15 +2345,15 @@ end;
   system call that returns to it, so it ranks below any evidence of a
   trap).  The exception class alone can be stale, so the PC decides.
   Otherwise, and for every other stop, the main thread. }
-procedure TMacOSMachAdapter.SelectStoppedThread(Sig: Integer);
+procedure TMacOSMachAdapter.SelectStoppedThread(Sig: Int);
 var
   Threads: TThreadPortArray;
-  I, Idx: Integer;
+  I, Idx: Int;
   State: arm_thread_state64_t;
   ExcState: arm_exception_state64_t;
   Count: mach_msg_type_number_t;
-  Insn: Cardinal;
-  Trapped, OnBreakpoint, OnProgramBrk: Cardinal;
+  Insn: UInt32;
+  Trapped, OnBreakpoint, OnProgramBrk: UInt32;
   OutSize: mach_vm_size_t;
 begin
   if not GetThreadList(Threads) then
@@ -2360,19 +2362,17 @@ begin
   Trapped := 0;
   OnBreakpoint := 0;
   OnProgramBrk := 0;
-  if (Sig = SIGTRAP) and MainThreadOnWatchpoint then
+  if (Sig = SIGTRAP) and MainThreadOnWatchpoint() then
     Trapped := FMainThreadPort
   else if Sig = SIGTRAP then
     for I := 0 to High(Threads) do
     begin
-      FillChar(State, SizeOf(State), 0);
+      FillByte(State, SizeOf(State), 0);
       Count := ARM_THREAD_STATE64_COUNT;
-      { A thread that has just ended has no state.  (System.Resume: inside
-        this class a bare Continue calls the Continue method, which resumed
-        the program from in here and reported two stops as one.) }
+      { A thread that has just ended has no state }
       if thread_get_state(Threads[I], ARM_THREAD_STATE64, @State, Count) <> KERN_SUCCESS then
-        System.Resume;
-      FillChar(ExcState, SizeOf(ExcState), 0);
+        Continue;
+      FillByte(ExcState, SizeOf(ExcState), 0);
       Count := ARM_EXCEPTION_STATE64_COUNT;
       thread_get_state(Threads[I], ARM_EXCEPTION_STATE64, @ExcState, Count);
 
@@ -2388,7 +2388,7 @@ begin
           OnBreakpoint := Threads[I];
       end
       else if (OnProgramBrk = 0) and ((ExcState.esr shr 26) = ESR_EC_BRK) and
-              (mach_vm_read_overwrite(FTaskPort, State.pc, 4, PtrUInt(@Insn),
+              (mach_vm_read_overwrite(FTaskPort, State.pc, 4, UInt(@Insn),
                                       OutSize) = KERN_SUCCESS) and
               ((Insn and BRK_MASK) = BRK_INSN) then
         OnProgramBrk := Threads[I];
@@ -2430,13 +2430,13 @@ begin
   Result := True;
 end;
 
-function TMacOSMachAdapter.WaitForException(out ExcType: Integer): Boolean;
+function TMacOSMachAdapter.WaitForException(out ExcType: Int): Boolean;
 begin
   ExcType := 0;
   Result := False;
 end;
 
-function TMacOSMachAdapter.ReplyToException(ExcType: Integer): Boolean;
+function TMacOSMachAdapter.ReplyToException(ExcType: Int): Boolean;
 begin
   Result := True;
 end;
@@ -2446,7 +2446,7 @@ var
   KR: kern_return_t;
 begin
   Result := False;
-  KR := task_for_pid(mach_task_self, FPID, FTaskPort);
+  KR := task_for_pid(mach_task_self(), FPID, FTaskPort);
   if KR <> KERN_SUCCESS then
   begin
     WriteLn(StdErr, '[ERROR] task_for_pid failed: ', mach_error_string(KR),
@@ -2457,16 +2457,16 @@ begin
             '"sudo DevToolsSecurity -enable" or run pdr with sudo');
     Exit;
   end;
-  Result := GetMainThread;
+  Result := GetMainThread();
 end;
 
 function TMacOSMachAdapter.Launch(const BinaryPath: String): Boolean;
 var
   ChildPID: TPid;
-  Status: cInt;
+  Status: Int32;
   Args: array of PChar;
-  I: Integer;
-  NullFD: cInt;
+  I: Int;
+  NullFD: Int32;
 begin
   Result := False;
 
@@ -2485,11 +2485,11 @@ begin
   if gVerbose then
     WriteLn(StdErr, '[INFO] Launching program: ', BinaryPath);
 
-  ChildPID := FpFork;
+  ChildPID := FpFork();
 
   if ChildPID = -1 then
   begin
-    WriteLn(StdErr, '[ERROR] Failed to fork: ', SysErrorMessage(fpgeterrno));
+    WriteLn(StdErr, '[ERROR] Failed to fork: ', SysErrorMessage(FpGetErrno()));
     Exit;
   end;
 
@@ -2526,7 +2526,7 @@ begin
 
     FpExecV(PChar(BinaryPath), @Args[0]);
 
-    WriteLn(StdErr, '[ERROR] Child: Failed to exec: ', SysErrorMessage(fpgeterrno));
+    WriteLn(StdErr, '[ERROR] Child: Failed to exec: ', SysErrorMessage(FpGetErrno()));
     fpExit(1);
   end;
 
@@ -2538,7 +2538,7 @@ begin
   if FpWaitPid(ChildPID, @Status, 0) = -1 then
   begin
     gWaitingPID := -1;
-    WriteLn(StdErr, '[ERROR] Failed to wait for child process: ', SysErrorMessage(fpgeterrno));
+    WriteLn(StdErr, '[ERROR] Failed to wait for child process: ', SysErrorMessage(FpGetErrno()));
     Exit;
   end;
   gWaitingPID := -1;
@@ -2550,7 +2550,7 @@ begin
   end;
 
   FPID := ChildPID;
-  if not AcquireTask then
+  if not AcquireTask() then
   begin
     ptrace(PT_KILL, FPID, nil, 0);
     FpWaitPid(FPID, @Status, 0);
@@ -2568,9 +2568,9 @@ begin
   Result := True;
 end;
 
-function TMacOSMachAdapter.Attach(PID: Integer): Boolean;
+function TMacOSMachAdapter.Attach(PID: Int): Boolean;
 var
-  Status: cInt;
+  Status: Int32;
 begin
   Result := False;
 
@@ -2587,20 +2587,20 @@ begin
   if ptrace(PT_ATTACH, FPID, nil, 0) <> 0 then
   begin
     WriteLn(StdErr, '[ERROR] Failed to attach to process ', PID, ': ',
-            SysErrorMessage(fpgeterrno));
+            SysErrorMessage(FpGetErrno()));
     FPID := -1;
     Exit;
   end;
 
   if FpWaitPid(FPID, @Status, 0) = -1 then
   begin
-    WriteLn(StdErr, '[ERROR] Failed to wait for process: ', SysErrorMessage(fpgeterrno));
+    WriteLn(StdErr, '[ERROR] Failed to wait for process: ', SysErrorMessage(FpGetErrno()));
     ptrace(PT_DETACH, FPID, Pointer(1), 0);
     FPID := -1;
     Exit;
   end;
 
-  if not AcquireTask then
+  if not AcquireTask() then
   begin
     ptrace(PT_DETACH, FPID, Pointer(1), 0);
     FPID := -1;
@@ -2614,7 +2614,7 @@ end;
 
 function TMacOSMachAdapter.Detach: Boolean;
 var
-  I: Integer;
+  I: Int;
 begin
   Result := False;
 
@@ -2638,23 +2638,23 @@ begin
     SetLength(FBreakpoints, 0);
   end;
 
-  BalanceTaskSuspend;
+  BalanceTaskSuspend();
 
   if ptrace(PT_DETACH, FPID, Pointer(1), 0) <> 0 then
   begin
-    WriteLn(StdErr, '[ERROR] Failed to detach from process: ', SysErrorMessage(fpgeterrno));
+    WriteLn(StdErr, '[ERROR] Failed to detach from process: ', SysErrorMessage(FpGetErrno()));
     Exit;
   end;
 
   if gVerbose then
     WriteLn(StdErr, '[INFO] Detached from PID ', FPID);
-  MarkDetached;
+  MarkDetached();
   Result := True;
 end;
 
 { Waits for the tracee to stop.  Returns False if waitpid itself failed.
   On exit/termination reports it and marks the adapter detached. }
-function TMacOSMachAdapter.WaitForStop(out Status: cInt): Boolean;
+function TMacOSMachAdapter.WaitForStop(out Status: Int32): Boolean;
 var
   WaitResult: TPid;
 begin
@@ -2664,32 +2664,32 @@ begin
   gWaitingPID := -1;
   if WaitResult = -1 then
   begin
-    WriteLn(StdErr, '[ERROR] Failed to wait for process: ', SysErrorMessage(fpgeterrno));
+    WriteLn(StdErr, '[ERROR] Failed to wait for process: ', SysErrorMessage(FpGetErrno()));
     Exit(False);
   end;
 
   if WIFEXITED(Status) then
   begin
     WriteLn(StdErr, '[INFO] Process exited with code ', WEXITSTATUS(Status));
-    MarkDetached;
+    MarkDetached();
   end
   else if WIFSIGNALED(Status) then
   begin
     WriteLn(StdErr, '[INFO] Process terminated by signal ',
             SignalName(WTERMSIG(Status)), ' (', WTERMSIG(Status), ')');
-    MarkDetached;
+    MarkDetached();
   end;
   Result := True;
 end;
 
-function TMacOSMachAdapter.GetExceptionClass(out FaultAddr: QWord): Cardinal;
+function TMacOSMachAdapter.GetExceptionClass(out FaultAddr: UInt64): UInt32;
 var
   State: arm_exception_state64_t;
   Count: mach_msg_type_number_t;
 begin
   Result := 0;
   FaultAddr := 0;
-  FillChar(State, SizeOf(State), 0);
+  FillByte(State, SizeOf(State), 0);
   Count := ARM_EXCEPTION_STATE64_COUNT;
   if thread_get_state(FThreadPort, ARM_EXCEPTION_STATE64, @State, Count) <> KERN_SUCCESS then
     Exit;
@@ -2719,13 +2719,13 @@ end;
   stepping an instruction that blocks on another thread (a system call
   waiting on a lock) would not return; stepping over a breakpoint is safe,
   as it executes only the instruction under the BRK. }
-function TMacOSMachAdapter.RawStep(out Status: cInt; Isolate: Boolean): Boolean;
+function TMacOSMachAdapter.RawStep(out Status: Int32; Isolate: Boolean): Boolean;
 var
-  SignalToDeliver: cInt;
-  Sig: Integer;
+  SignalToDeliver: Int32;
+  Sig: Int;
   OnMain: Boolean;
   Threads, Suspended: TThreadPortArray;
-  I: Integer;
+  I: Int;
   Debug: arm_debug_state64_t;
   StepBitSet: Boolean;
 begin
@@ -2735,7 +2735,7 @@ begin
   SignalToDeliver := 0;
   { After a drain the process is not stopped for ptrace: step with the
     single-step bit, as for any other thread }
-  OnMain := (FThreadPort = FMainThreadPort) and (TaskSuspendCount <= 1);
+  OnMain := (FThreadPort = FMainThreadPort) and (TaskSuspendCount() <= 1);
   Threads := nil;
   Suspended := nil;
 
@@ -2775,14 +2775,14 @@ begin
       begin
         if ptrace(PT_STEP, FPID, Pointer(1), SignalToDeliver) <> 0 then
         begin
-          WriteLn(StdErr, '[ERROR] Failed to single step: ', SysErrorMessage(fpgeterrno));
+          WriteLn(StdErr, '[ERROR] Failed to single step: ', SysErrorMessage(FpGetErrno()));
           Exit;
         end;
       end
       else if not DrainReporters(SignalToDeliver) and
               (ptrace(PT_CONTINUE, FPID, Pointer(1), SignalToDeliver) <> 0) then
       begin
-        WriteLn(StdErr, '[ERROR] Failed to single step: ', SysErrorMessage(fpgeterrno));
+        WriteLn(StdErr, '[ERROR] Failed to single step: ', SysErrorMessage(FpGetErrno()));
         Exit;
       end;
       SignalToDeliver := 0;
@@ -2811,7 +2811,7 @@ begin
       would stop after its next instruction once it runs again. }
     if StepBitSet and FAttached and ReadDebugState(FThreadPort, Debug) then
     begin
-      Debug.mdscr_el1 := Debug.mdscr_el1 and not QWord(MDSCR_SS);
+      Debug.mdscr_el1 := Debug.mdscr_el1 and not UInt64(MDSCR_SS);
       WriteDebugState(FThreadPort, Debug);
     end;
     if FAttached then
@@ -2827,11 +2827,11 @@ end;
   under it with one single step and re-insert the BRK.  Returns False on
   failure; Stepped tells whether a step was taken. }
 function TMacOSMachAdapter.StepOverBreakpointAtPC(out Stepped: Boolean;
-  out Status: cInt): Boolean;
+  out Status: Int32): Boolean;
 var
   Regs: TRegisters;
-  Idx: Integer;
-  Trap: Cardinal;
+  Idx: Int;
+  Trap: UInt32;
 begin
   Result := False;
   Stepped := False;
@@ -2843,7 +2843,7 @@ begin
   if (Idx < 0) or not FBreakpoints[Idx].Active then
     Exit(True);
 
-  if not WriteMemory(Regs.PC, 4, FBreakpoints[Idx].OriginalInsn) then
+  if not WriteMemory(Regs.PC, 4, @FBreakpoints[Idx].OriginalInsn) then
     Exit;
 
   Stepped := True;
@@ -2852,7 +2852,7 @@ begin
   if FAttached then
   begin
     Trap := BRK_INSN;
-    if not WriteMemory(FBreakpoints[Idx].Address, 4, Trap) then
+    if not WriteMemory(FBreakpoints[Idx].Address, 4, @Trap) then
     begin
       WriteLn(StdErr, '[ERROR] Failed to re-insert breakpoint at $',
               IntToHex(FBreakpoints[Idx].Address, 16));
@@ -2864,10 +2864,10 @@ end;
 { Classify a SIGTRAP stop from Continue: watchpoint, breakpoint, or other. }
 function TMacOSMachAdapter.HandleTrap: Boolean;
 var
-  EC: Cardinal;
-  FaultAddr: QWord;
-  Slot, I: Integer;
-  Status: cInt;
+  EC: UInt32;
+  FaultAddr: UInt64;
+  Slot, I: Int;
+  Status: Int32;
 begin
   Result := False;
   EC := GetExceptionClass(FaultAddr);
@@ -2902,21 +2902,21 @@ begin
     if not FAttached then
       Exit(True);
 
-    RecordStop;
+    RecordStop();
     if gVerbose then
       WriteLn(StdErr, '[DEBUG] Hardware watchpoint hit: slot ', Slot,
               ' (access at $', IntToHex(FaultAddr, 16), ')');
     Exit(True);
   end;
 
-  Result := HandleBreakpointHit;
+  Result := HandleBreakpointHit();
 end;
 
 function TMacOSMachAdapter.Resume: Boolean;
 var
-  Status: cInt;
-  Sig: Integer;
-  SignalToDeliver: cInt;
+  Status: Int32;
+  Sig: Int;
+  SignalToDeliver: Int32;
   Stepped: Boolean;
   Regs: TRegisters;
 begin
@@ -2958,13 +2958,13 @@ begin
           WriteLn(StdErr, '[INFO] Process received ', SignalName(Sig), ' (signal ', Sig, ')');
           FPendingSignal := Sig;
         end;
-        RecordStop;
+        RecordStop();
         Exit(True);
       end;
       { The step landed on another active breakpoint: that is a hit }
       if GetRegisters(Regs) and (FindBreakpoint(Regs.PC) >= 0) and
          FBreakpoints[FindBreakpoint(Regs.PC)].Active then
-        Exit(HandleBreakpointHit);
+        Exit(HandleBreakpointHit());
     end;
   end;
 
@@ -2974,7 +2974,7 @@ begin
     if not DrainReporters(SignalToDeliver) and
        (ptrace(PT_CONTINUE, FPID, Pointer(1), SignalToDeliver) <> 0) then
     begin
-      WriteLn(StdErr, '[ERROR] Failed to continue process: ', SysErrorMessage(fpgeterrno));
+      WriteLn(StdErr, '[ERROR] Failed to continue process: ', SysErrorMessage(FpGetErrno()));
       Exit;
     end;
     SignalToDeliver := 0;
@@ -2989,7 +2989,7 @@ begin
       SelectStoppedThread(Sig);
     if Sig = SIGTRAP then
     begin
-      if not HandleTrap then
+      if not HandleTrap() then
       begin
         WriteLn(StdErr, '[ERROR] Failed to handle breakpoint');
         Exit;
@@ -3001,14 +3001,14 @@ begin
       gUserInterrupted := False;
       WriteLn('');
       WriteLn(StdErr, '[INFO] Interrupted');
-      RecordStop;
+      RecordStop();
       Exit(True);
     end
     else if IsStopSignal(Sig) then
     begin
       WriteLn(StdErr, '[INFO] Process received ', SignalName(Sig), ' (signal ', Sig, ')');
       FPendingSignal := Sig;
-      RecordStop;
+      RecordStop();
       Exit(True);
     end
     else
@@ -3022,8 +3022,8 @@ end;
 
 function TMacOSMachAdapter.Step: Boolean;
 var
-  Status: cInt;
-  Sig: Integer;
+  Status: Int32;
+  Sig: Int;
   Stepped: Boolean;
 begin
   Result := False;
@@ -3046,7 +3046,7 @@ begin
 
   { The program now stops here: locals, evaluation and the next step
     anchor on this address, not on the breakpoint hit before the step. }
-  RecordStop;
+  RecordStop();
 
   Sig := WSTOPSIG(Status);
   if Sig = SIGTRAP then
@@ -3068,8 +3068,8 @@ begin
   Result := True;
 end;
 
-function TMacOSMachAdapter.ReadMemory(Address: QWord; Size: Cardinal;
-  out Buffer): Boolean;
+function TMacOSMachAdapter.ReadMemory(Address: UInt64; Size: UInt32;
+  Buffer: Pointer): Boolean;
 var
   OutSize: mach_vm_size_t;
   KR: kern_return_t;
@@ -3083,7 +3083,7 @@ begin
   end;
 
   KR := mach_vm_read_overwrite(FTaskPort, Address, Size,
-    mach_vm_address_t(@Buffer), OutSize);
+    mach_vm_address_t(Buffer), OutSize);
   if (KR <> KERN_SUCCESS) or (OutSize <> Size) then
   begin
     WriteLn(StdErr, '[ERROR] Failed to read memory at $', IntToHex(Address, 16),
@@ -3094,8 +3094,8 @@ begin
   Result := True;
 end;
 
-function TMacOSMachAdapter.WriteMemory(Address: QWord; Size: Cardinal;
-  const Buffer): Boolean;
+function TMacOSMachAdapter.WriteMemory(Address: UInt64; Size: UInt32;
+  Buffer: Pointer): Boolean;
 var
   KR: kern_return_t;
   RegionAddr: mach_vm_address_t;
@@ -3103,7 +3103,7 @@ var
   Info: vm_region_basic_info_64_t;
   InfoCount: mach_msg_type_number_t;
   ObjName: mach_port_t;
-  CacheVal: Integer;
+  CacheVal: Int;
 begin
   Result := False;
 
@@ -3113,7 +3113,7 @@ begin
     Exit;
   end;
 
-  KR := mach_vm_write(FTaskPort, Address, PtrUInt(@Buffer), Size);
+  KR := mach_vm_write(FTaskPort, Address, UInt(Buffer), Size);
   if KR = KERN_SUCCESS then
     Exit(True);
 
@@ -3124,7 +3124,7 @@ begin
     only while it is NOT executable. }
   RegionAddr := Address;
   RegionSize := 0;
-  FillChar(Info, SizeOf(Info), 0);
+  FillByte(Info, SizeOf(Info), 0);
   InfoCount := VM_REGION_BASIC_INFO_COUNT_64;
   KR := mach_vm_region(FTaskPort, RegionAddr, RegionSize, VM_REGION_BASIC_INFO_64,
                        @Info, InfoCount, ObjName);
@@ -3139,7 +3139,7 @@ begin
     (Info.protection and not VM_PROT_EXECUTE) or VM_PROT_WRITE or VM_PROT_COPY);
   if KR = KERN_SUCCESS then
   begin
-    KR := mach_vm_write(FTaskPort, Address, PtrUInt(@Buffer), Size);
+    KR := mach_vm_write(FTaskPort, Address, UInt(Buffer), Size);
     mach_vm_protect(FTaskPort, Address, Size, 0, Info.protection);
   end;
   if KR <> KERN_SUCCESS then
@@ -3152,7 +3152,7 @@ begin
   if (Info.protection and VM_PROT_EXECUTE) <> 0 then
   begin
     CacheVal := MATTR_VAL_CACHE_FLUSH;
-    vm_machine_attribute(FTaskPort, PtrUInt(Address), Size, MATTR_CACHE, CacheVal);
+    vm_machine_attribute(FTaskPort, UInt(Address), Size, MATTR_CACHE, CacheVal);
   end;
 
   Result := True;
@@ -3163,10 +3163,10 @@ var
   KR: kern_return_t;
   Count: mach_msg_type_number_t;
   State: arm_thread_state64_t;
-  I: Integer;
+  I: Int;
 begin
   Result := False;
-  FillChar(Regs, SizeOf(Regs), 0);
+  FillByte(Regs, SizeOf(Regs), 0);
 
   if not FAttached then
   begin
@@ -3174,7 +3174,7 @@ begin
     Exit;
   end;
 
-  FillChar(State, SizeOf(State), 0);
+  FillByte(State, SizeOf(State), 0);
   Count := ARM_THREAD_STATE64_COUNT;
   KR := thread_get_state(FThreadPort, ARM_THREAD_STATE64, @State, Count);
   if KR <> KERN_SUCCESS then
@@ -3198,7 +3198,7 @@ var
   KR: kern_return_t;
   Count: mach_msg_type_number_t;
   State: arm_thread_state64_t;
-  I: Integer;
+  I: Int;
 begin
   Result := False;
 
@@ -3209,7 +3209,7 @@ begin
   end;
 
   { Read first so the flags word is preserved }
-  FillChar(State, SizeOf(State), 0);
+  FillByte(State, SizeOf(State), 0);
   Count := ARM_THREAD_STATE64_COUNT;
   thread_get_state(FThreadPort, ARM_THREAD_STATE64, @State, Count);
 
@@ -3219,7 +3219,7 @@ begin
   State.lr := Regs.R[30];
   State.sp := Regs.SP;
   State.pc := Regs.PC;
-  State.cpsr := Cardinal(Regs.Flags);
+  State.cpsr := UInt32(Regs.Flags);
 
   KR := thread_set_state(FThreadPort, ARM_THREAD_STATE64, @State,
                          ARM_THREAD_STATE64_COUNT);
@@ -3237,8 +3237,8 @@ end;
 function TMacOSMachAdapter.HandleBreakpointHit: Boolean;
 var
   Regs: TRegisters;
-  Idx: Integer;
-  Insn: Cardinal;
+  Idx: Int;
+  Insn: UInt32;
 begin
   Result := False;
 
@@ -3260,7 +3260,7 @@ begin
       a BRK: moving PC past any other instruction would corrupt the thread. }
     WriteLn(StdErr, '[WARN] Breakpoint hit at unknown address: 0x', IntToHex(Regs.PC, 16));
     Insn := 0;
-    if ReadMemory(Regs.PC, 4, Insn) and ((Insn and BRK_MASK) = BRK_INSN) then
+    if ReadMemory(Regs.PC, 4, @Insn) and ((Insn and BRK_MASK) = BRK_INSN) then
     begin
       Regs.PC := Regs.PC + 4;
       SetRegisters(Regs);
@@ -3273,9 +3273,9 @@ begin
   Result := True;
 end;
 
-function TMacOSMachAdapter.FindBreakpoint(Address: QWord): Integer;
+function TMacOSMachAdapter.FindBreakpoint(Address: UInt64): Int;
 var
-  I: Integer;
+  I: Int;
 begin
   Result := -1;
   for I := 0 to High(FBreakpoints) do
@@ -3283,10 +3283,10 @@ begin
       Exit(I);
 end;
 
-function TMacOSMachAdapter.SetBreakpoint(Address: QWord): Boolean;
+function TMacOSMachAdapter.SetBreakpoint(Address: UInt64): Boolean;
 var
-  OrigInsn, Trap: Cardinal;
-  Idx: Integer;
+  OrigInsn, Trap: UInt32;
+  Idx: Int;
   BpInfo: TBreakpointInfo;
 begin
   Result := False;
@@ -3313,7 +3313,7 @@ begin
       WriteLn(StdErr, '[WARN] Breakpoint already set at $', IntToHex(Address, 16));
       Exit(True);
     end;
-    if not WriteMemory(Address, 4, Trap) then
+    if not WriteMemory(Address, 4, @Trap) then
     begin
       WriteLn(StdErr, '[ERROR] Failed to reactivate breakpoint');
       Exit(False);
@@ -3324,7 +3324,7 @@ begin
     Exit(True);
   end;
 
-  if not ReadMemory(Address, 4, OrigInsn) then
+  if not ReadMemory(Address, 4, @OrigInsn) then
   begin
     WriteLn(StdErr, '[ERROR] Failed to read memory for breakpoint');
     Exit;
@@ -3335,7 +3335,7 @@ begin
   BpInfo.OriginalInsn := OrigInsn;
   BpInfo.Active := True;
 
-  if not WriteMemory(Address, 4, Trap) then
+  if not WriteMemory(Address, 4, @Trap) then
   begin
     WriteLn(StdErr, '[ERROR] Failed to set breakpoint');
     Exit;
@@ -3349,9 +3349,9 @@ begin
   Result := True;
 end;
 
-function TMacOSMachAdapter.RemoveBreakpoint(Address: QWord): Boolean;
+function TMacOSMachAdapter.RemoveBreakpoint(Address: UInt64): Boolean;
 var
-  Idx: Integer;
+  Idx: Int;
 begin
   Result := False;
 
@@ -3374,7 +3374,7 @@ begin
     Exit(True);
   end;
 
-  if not WriteMemory(Address, 4, FBreakpoints[Idx].OriginalInsn) then
+  if not WriteMemory(Address, 4, @FBreakpoints[Idx].OriginalInsn) then
   begin
     WriteLn(StdErr, '[ERROR] Failed to remove breakpoint');
     Exit;
@@ -3387,7 +3387,7 @@ begin
   Result := True;
 end;
 
-function TMacOSMachAdapter.GetCurrentAddress: QWord;
+function TMacOSMachAdapter.GetCurrentAddress: UInt64;
 var
   Regs: TRegisters;
 begin
@@ -3397,7 +3397,7 @@ begin
     Result := Regs.PC;
 end;
 
-function TMacOSMachAdapter.GetFrameBasePointer: QWord;
+function TMacOSMachAdapter.GetFrameBasePointer: UInt64;
 var
   Regs: TRegisters;
 begin
@@ -3407,42 +3407,42 @@ begin
     Result := Regs.R[29];
 end;
 
-function TMacOSMachAdapter.GetLastBreakpointAddress: QWord;
+function TMacOSMachAdapter.GetLastBreakpointAddress: UInt64;
 begin
   Result := FLastBreakpointAddr;
 end;
 
-function TMacOSMachAdapter.GetLastBreakpointRBP: QWord;
+function TMacOSMachAdapter.GetLastBreakpointRBP: UInt64;
 begin
   Result := FLastBreakpointRBP;
 end;
 
 function TMacOSMachAdapter.SetCommandLineArgs(const Args: array of String): Boolean;
 var
-  I: Integer;
+  I: Int;
 begin
   SetLength(FCommandLineArgs, Length(Args));
   for I := 0 to High(Args) do
     FCommandLineArgs[I] := Args[I];
 
   if Length(Args) > 0 then
-    WriteLn(StdErr, '[INFO] Set command-line arguments: ', String.Join(' ', Args));
+    WriteLn(StdErr, '[INFO] Set command-line arguments: ', JoinStr(' ', Args));
 
   Result := True;
 end;
 
 { Hardware watchpoints: DBGWVR<n>/DBGWCR<n> through ARM_DEBUG_STATE64 }
 
-function TMacOSMachAdapter.ReadDebugState(Thread: Cardinal; out State): Boolean;
+function TMacOSMachAdapter.ReadDebugState(Thread: UInt32; out State: arm_debug_state64_t): Boolean;
 var
   Count: mach_msg_type_number_t;
 begin
-  FillChar(State, SizeOf(arm_debug_state64_t), 0);
+  FillByte(State, SizeOf(State), 0);
   Count := ARM_DEBUG_STATE64_COUNT;
   Result := thread_get_state(Thread, ARM_DEBUG_STATE64, @State, Count) = KERN_SUCCESS;
 end;
 
-function TMacOSMachAdapter.WriteDebugState(Thread: Cardinal; const State): Boolean;
+function TMacOSMachAdapter.WriteDebugState(Thread: UInt32; const State: arm_debug_state64_t): Boolean;
 begin
   Result := thread_set_state(Thread, ARM_DEBUG_STATE64, @State,
                              ARM_DEBUG_STATE64_COUNT) = KERN_SUCCESS;
@@ -3454,7 +3454,7 @@ end;
 function TMacOSMachAdapter.ApplyWatchpoints(Armed: Boolean): Boolean;
 var
   State: arm_debug_state64_t;
-  I: Integer;
+  I: Int;
   AnyActive: Boolean;
 begin
   AnyActive := False;
@@ -3468,11 +3468,11 @@ begin
   for I := 0 to 3 do
     if FWatchSlots[I].Active then
     begin
-      State.wvr[I] := FWatchSlots[I].Address and not QWord(7);
+      State.wvr[I] := FWatchSlots[I].Address and not UInt64(7);
       if Armed then
         State.wcr[I] := FWatchSlots[I].Control
       else
-        State.wcr[I] := FWatchSlots[I].Control and not QWord(WCR_ENABLE);
+        State.wcr[I] := FWatchSlots[I].Control and not UInt64(WCR_ENABLE);
     end
     else
     begin
@@ -3482,11 +3482,11 @@ begin
   Result := WriteDebugState(FMainThreadPort, State);
 end;
 
-function TMacOSMachAdapter.SetWatchpoint(Address: QWord; Size: Byte;
-  WatchType: TWatchpointType): Integer;
+function TMacOSMachAdapter.SetWatchpoint(Address: UInt64; Size: Byte;
+  WatchType: TWatchpointType): Int;
 var
-  Slot, I: Integer;
-  ByteSelect, Lsc: QWord;
+  Slot, I: Int;
+  ByteSelect, Lsc: UInt64;
 begin
   Result := -1;
 
@@ -3524,7 +3524,7 @@ begin
             ' crosses an 8-byte boundary');
     Exit;
   end;
-  ByteSelect := ((QWord(1) shl Size) - 1) shl (Address and 7);
+  ByteSelect := ((UInt64(1) shl Size) - 1) shl (Address and 7);
 
   case WatchType of
     wtWrite:     Lsc := WCR_LSC_STORE;
@@ -3550,7 +3550,7 @@ begin
   Result := Slot;
 end;
 
-function TMacOSMachAdapter.ClearWatchpoint(Slot: Integer): Boolean;
+function TMacOSMachAdapter.ClearWatchpoint(Slot: Int): Boolean;
 var
   State: arm_debug_state64_t;
 begin
@@ -3591,7 +3591,7 @@ begin
   Result := True;
 end;
 
-function TMacOSMachAdapter.GetFiredWatchpoint: Integer;
+function TMacOSMachAdapter.GetFiredWatchpoint: Int;
 begin
   Result := FLastFiredWatchpoint;
 end;
@@ -3599,20 +3599,20 @@ end;
 { Method call injection.  AAPCS64: Self in X0, the managed-result buffer
   (FPC-style sret) in X1, ordinal/pointer result back in X0.  The return
   address goes in LR: it points at a BRK sentinel planted at the current PC. }
-function TMacOSMachAdapter.InjectCall(MethodAddr, SelfPtr: QWord;
-  ManagedReturn: Boolean; out RetValue: QWord): Boolean;
+function TMacOSMachAdapter.InjectCall(MethodAddr, SelfPtr: UInt64;
+  ManagedReturn: Boolean; out RetValue: UInt64): Boolean;
 const
   MAX_ITERATIONS = 1000;  { Safety limit against infinite loops }
   RED_ZONE = 128;         { Darwin arm64 leaf red zone below SP }
 var
   SavedRegs, NewRegs, RetRegs: TRegisters;
-  SentinelAddr: QWord;
-  OrigInsn, Trap: Cardinal;
-  NewSP, ResultBufAddr: QWord;
-  ZeroBuf: QWord;
-  Status: cInt;
-  Iterations: Integer;
-  BpIdx: Integer;
+  SentinelAddr: UInt64;
+  OrigInsn, Trap: UInt32;
+  NewSP, ResultBufAddr: UInt64;
+  ZeroBuf: UInt64;
+  Status: Int32;
+  Iterations: Int;
+  BpIdx: Int;
 begin
   Result := False;
   RetValue := 0;
@@ -3630,20 +3630,20 @@ begin
   end;
 
   SentinelAddr := SavedRegs.PC;
-  if not ReadMemory(SentinelAddr, 4, OrigInsn) then
+  if not ReadMemory(SentinelAddr, 4, @OrigInsn) then
   begin
     WriteLn(StdErr, '[ERROR] InjectCall: failed to read memory at sentinel');
     Exit;
   end;
 
   Trap := BRK_INSN;
-  if not WriteMemory(SentinelAddr, 4, Trap) then
+  if not WriteMemory(SentinelAddr, 4, @Trap) then
   begin
     WriteLn(StdErr, '[ERROR] InjectCall: failed to write BRK sentinel');
     Exit;
   end;
 
-  NewSP := (SavedRegs.SP - RED_ZONE) and not QWord(15);
+  NewSP := (SavedRegs.SP - RED_ZONE) and not UInt64(15);
 
   ResultBufAddr := 0;
   if ManagedReturn then
@@ -3651,10 +3651,10 @@ begin
     NewSP := NewSP - 16;
     ResultBufAddr := NewSP;
     ZeroBuf := 0;
-    if not WriteMemory(ResultBufAddr, 8, ZeroBuf) then
+    if not WriteMemory(ResultBufAddr, 8, @ZeroBuf) then
     begin
       WriteLn(StdErr, '[ERROR] InjectCall: failed to zero result buffer');
-      WriteMemory(SentinelAddr, 4, OrigInsn);
+      WriteMemory(SentinelAddr, 4, @OrigInsn);
       Exit;
     end;
   end;
@@ -3670,7 +3670,7 @@ begin
   if not SetRegisters(NewRegs) then
   begin
     WriteLn(StdErr, '[ERROR] InjectCall: failed to set registers');
-    WriteMemory(SentinelAddr, 4, OrigInsn);
+    WriteMemory(SentinelAddr, 4, @OrigInsn);
     Exit;
   end;
 
@@ -3697,7 +3697,7 @@ begin
     if WIFEXITED(Status) or WIFSIGNALED(Status) then
     begin
       WriteLn(StdErr, '[ERROR] InjectCall: process terminated during injection');
-      MarkDetached;
+      MarkDetached();
       Exit;
     end;
 
@@ -3731,10 +3731,10 @@ begin
       if gVerbose then
         WriteLn(StdErr, '[DEBUG] InjectCall: hit user breakpoint at $',
                 IntToHex(RetRegs.PC, 16), ' — stepping past');
-      WriteMemory(RetRegs.PC, 4, FBreakpoints[BpIdx].OriginalInsn);
+      WriteMemory(RetRegs.PC, 4, @FBreakpoints[BpIdx].OriginalInsn);
       if not RawStep(Status, True) or not FAttached then
         Break;
-      WriteMemory(FBreakpoints[BpIdx].Address, 4, Trap);
+      WriteMemory(FBreakpoints[BpIdx].Address, 4, @Trap);
     end
     else
     begin
@@ -3753,7 +3753,7 @@ begin
   if not FAttached then
     Exit;  { the process died during the call — nothing to restore }
 
-  WriteMemory(SentinelAddr, 4, OrigInsn);
+  WriteMemory(SentinelAddr, 4, @OrigInsn);
   SetRegisters(SavedRegs);
 
   if gVerbose and Result then
@@ -3775,7 +3775,7 @@ end;
   what ELF's load base is for a PIE linked at 0.  The header is found by
   walking the task's regions for the MH_EXECUTE image; its in-memory load
   commands give the unslid __TEXT vmaddr. }
-function TMacOSMachAdapter.GetLoadBase(const BinaryPath: String): QWord;
+function TMacOSMachAdapter.GetLoadBase(const BinaryPath: String): UInt64;
 var
   Addr: mach_vm_address_t;
   Size: mach_vm_size_t;
@@ -3784,8 +3784,8 @@ var
   ObjName: mach_port_t;
   Hdr: mach_header_64_t;
   Seg: segment_command_64_t;
-  CmdAddr: QWord;
-  I: Integer;
+  CmdAddr: UInt64;
+  I: Int;
   OutSize: mach_vm_size_t;
 begin
   Result := 0;
@@ -3815,7 +3815,7 @@ begin
     if mach_vm_read_overwrite(FTaskPort, CmdAddr, SizeOf(Seg),
          mach_vm_address_t(@Seg), OutSize) <> KERN_SUCCESS then
       Exit;
-    if (Seg.cmd = LC_SEGMENT_64) and (StrPas(PChar(@Seg.segname[0])) = '__TEXT') then
+    if (Seg.cmd = LC_SEGMENT_64) and (string(PChar(@Seg.segname[0])) = '__TEXT') then
     begin
       Result := Addr - Seg.vmaddr;
       if gVerbose then
@@ -3828,7 +3828,7 @@ begin
   end;
 end;
 
-function TMacOSMachAdapter.GetTLSBase: QWord;
+function TMacOSMachAdapter.GetTLSBase: UInt64;
 begin
   { The thread pointer (TPIDRRO_EL0) is not part of ARM_THREAD_STATE64, and
     Darwin threadvars are TLV descriptors rather than a fixed TLS block —
@@ -3846,7 +3846,7 @@ const
 
 constructor TMacOSMachAdapter.Create;
 begin
-  inherited Create;
+  inherited Create();
   FPID := -1;
   FAttached := False;
   FLastFiredWatchpoint := -1;
@@ -3854,10 +3854,10 @@ end;
 
 destructor TMacOSMachAdapter.Destroy;
 begin
-  inherited Destroy;
+  inherited Destroy();
 end;
 
-function TMacOSMachAdapter.FindBreakpoint(Address: QWord): Integer;
+function TMacOSMachAdapter.FindBreakpoint(Address: UInt64): Int;
 begin
   Result := -1;
 end;
@@ -3877,13 +3877,13 @@ begin
   Result := False;
 end;
 
-function TMacOSMachAdapter.WaitForException(out ExcType: Integer): Boolean;
+function TMacOSMachAdapter.WaitForException(out ExcType: Int): Boolean;
 begin
   ExcType := 0;
   Result := False;
 end;
 
-function TMacOSMachAdapter.ReplyToException(ExcType: Integer): Boolean;
+function TMacOSMachAdapter.ReplyToException(ExcType: Int): Boolean;
 begin
   Result := False;
 end;
@@ -3894,7 +3894,7 @@ begin
   Result := False;
 end;
 
-function TMacOSMachAdapter.Attach(PID: Integer): Boolean;
+function TMacOSMachAdapter.Attach(PID: Int): Boolean;
 begin
   WriteLn(StdErr, '[ERROR] ', SNotSupported);
   Result := False;
@@ -3915,21 +3915,21 @@ begin
   Result := False;
 end;
 
-function TMacOSMachAdapter.ReadMemory(Address: QWord; Size: Cardinal;
-  out Buffer): Boolean;
+function TMacOSMachAdapter.ReadMemory(Address: UInt64; Size: UInt32;
+  Buffer: Pointer): Boolean;
 begin
   Result := False;
 end;
 
-function TMacOSMachAdapter.WriteMemory(Address: QWord; Size: Cardinal;
-  const Buffer): Boolean;
+function TMacOSMachAdapter.WriteMemory(Address: UInt64; Size: UInt32;
+  Buffer: Pointer): Boolean;
 begin
   Result := False;
 end;
 
 function TMacOSMachAdapter.GetRegisters(out Regs: TRegisters): Boolean;
 begin
-  FillChar(Regs, SizeOf(Regs), 0);
+  FillByte(Regs, SizeOf(Regs), 0);
   Result := False;
 end;
 
@@ -3938,32 +3938,32 @@ begin
   Result := False;
 end;
 
-function TMacOSMachAdapter.SetBreakpoint(Address: QWord): Boolean;
+function TMacOSMachAdapter.SetBreakpoint(Address: UInt64): Boolean;
 begin
   Result := False;
 end;
 
-function TMacOSMachAdapter.RemoveBreakpoint(Address: QWord): Boolean;
+function TMacOSMachAdapter.RemoveBreakpoint(Address: UInt64): Boolean;
 begin
   Result := False;
 end;
 
-function TMacOSMachAdapter.GetCurrentAddress: QWord;
+function TMacOSMachAdapter.GetCurrentAddress: UInt64;
 begin
   Result := 0;
 end;
 
-function TMacOSMachAdapter.GetFrameBasePointer: QWord;
+function TMacOSMachAdapter.GetFrameBasePointer: UInt64;
 begin
   Result := 0;
 end;
 
-function TMacOSMachAdapter.GetLastBreakpointAddress: QWord;
+function TMacOSMachAdapter.GetLastBreakpointAddress: UInt64;
 begin
   Result := 0;
 end;
 
-function TMacOSMachAdapter.GetLastBreakpointRBP: QWord;
+function TMacOSMachAdapter.GetLastBreakpointRBP: UInt64;
 begin
   Result := 0;
 end;
@@ -3973,24 +3973,24 @@ begin
   Result := False;
 end;
 
-function TMacOSMachAdapter.SetWatchpoint(Address: QWord; Size: Byte;
-  WatchType: TWatchpointType): Integer;
+function TMacOSMachAdapter.SetWatchpoint(Address: UInt64; Size: Byte;
+  WatchType: TWatchpointType): Int;
 begin
   Result := -1;
 end;
 
-function TMacOSMachAdapter.ClearWatchpoint(Slot: Integer): Boolean;
+function TMacOSMachAdapter.ClearWatchpoint(Slot: Int): Boolean;
 begin
   Result := False;
 end;
 
-function TMacOSMachAdapter.GetFiredWatchpoint: Integer;
+function TMacOSMachAdapter.GetFiredWatchpoint: Int;
 begin
   Result := -1;
 end;
 
-function TMacOSMachAdapter.InjectCall(MethodAddr, SelfPtr: QWord;
-  ManagedReturn: Boolean; out RetValue: QWord): Boolean;
+function TMacOSMachAdapter.InjectCall(MethodAddr, SelfPtr: UInt64;
+  ManagedReturn: Boolean; out RetValue: UInt64): Boolean;
 begin
   RetValue := 0;
   Result := False;
@@ -4001,17 +4001,17 @@ begin
   Result := False;
 end;
 
-function TMacOSMachAdapter.GetLoadBase(const BinaryPath: String): QWord;
+function TMacOSMachAdapter.GetLoadBase(const BinaryPath: String): UInt64;
 begin
   Result := 0;
 end;
 
-function TMacOSMachAdapter.GetTLSBase: QWord;
+function TMacOSMachAdapter.GetTLSBase: UInt64;
 begin
   Result := 0;
 end;
 
-{$IFEND} { CPU }
+{$ENDIF}{$ENDIF} { CPU }
 
 { The debuggee runs natively, so its instruction set is the one this adapter
   is built for }

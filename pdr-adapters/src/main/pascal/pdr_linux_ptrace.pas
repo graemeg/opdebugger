@@ -16,7 +16,7 @@ interface
 {$IFDEF LINUX}
 
 uses
-  SysUtils, BaseUnix, Unix, pdr_ports;
+  SysUtils, StrUtils, pdr_posix, pdr_ports;
 
 type
   { Breakpoint information }
@@ -251,7 +251,7 @@ begin
     FWatchSlots[I].Active := False;
 
   { Install SIGINT handler so Ctrl+C interrupts the tracee instead of killing pdr }
-  FillChar(SigAct, SizeOf(SigAct), 0);
+  FillByte(SigAct, SizeOf(SigAct), 0);
   SigAct.sa_handler := SigActionHandler(@HandleSIGINT);
   SigAct.sa_flags := SA_RESTART;  { FpWaitPid restarts; handler sends SIGSTOP to wake it }
   FpSigAction(SIGINT, @SigAct, @OldAct);
@@ -329,7 +329,7 @@ begin
 
   if ChildPID = -1 then
   begin
-    WriteLn(StdErr, '[ERROR] Failed to fork: ', SysErrorMessage(fpgeterrno));
+    WriteLn(StdErr, '[ERROR] Failed to fork: ', SysErrorMessage(FpGetErrno()));
     Exit;
   end;
 
@@ -371,7 +371,7 @@ begin
     FpExecV(PChar(BinaryPath), @Args[0]);
 
     // If execv returns, it failed
-    WriteLn(StdErr, '[ERROR] Child: Failed to exec: ', SysErrorMessage(fpgeterrno));
+    WriteLn(StdErr, '[ERROR] Child: Failed to exec: ', SysErrorMessage(FpGetErrno()));
     fpExit(1);
   end
   else
@@ -385,7 +385,7 @@ begin
     if FpWaitPid(ChildPID, @Status, 0) = -1 then
     begin
       gWaitingPID := -1;
-      WriteLn(StdErr, '[ERROR] Failed to wait for child process: ', SysErrorMessage(fpgeterrno));
+      WriteLn(StdErr, '[ERROR] Failed to wait for child process: ', SysErrorMessage(FpGetErrno()));
       Exit;
     end;
     gWaitingPID := -1;
@@ -402,7 +402,7 @@ begin
     { Trace every thread the program creates: each is attached as it is
       cloned and starts with a SIGSTOP. }
     if ptrace(PTRACE_SETOPTIONS, ChildPID, nil, Pointer(PtrUInt(PTRACE_O_TRACECLONE))) = -1 then
-      WriteLn(StdErr, '[WARN] Failed to trace new threads: ', SysErrorMessage(fpgeterrno));
+      WriteLn(StdErr, '[WARN] Failed to trace new threads: ', SysErrorMessage(FpGetErrno()));
     SetLength(FThreads, 0);
     AddThread(ChildPID, False);
     FTid := ChildPID;
@@ -450,16 +450,16 @@ begin
             if Tid = PID then
             begin
               WriteLn(StdErr, '[ERROR] Failed to attach to process ', PID, ': ',
-                      SysErrorMessage(fpgeterrno));
+                      SysErrorMessage(FpGetErrno()));
               FindClose(SR);
               FPID := -1;
               FTid := -1;
               Exit;
             end;
-            System.Resume;  { the thread ended meanwhile }
+            Continue;  { the thread ended meanwhile }
           end;
           if FpWaitPid(Tid, @Status, WAIT_ALL) = -1 then
-            System.Resume;
+            Continue;
           ptrace(PTRACE_SETOPTIONS, Tid, nil, Pointer(PtrUInt(PTRACE_O_TRACECLONE)));
           AddThread(Tid, False);
           Added := True;
@@ -532,7 +532,7 @@ begin
   I := ThreadIndex(FPID);
   if (I >= 0) and (ptrace(PTRACE_DETACH, FPID, nil, Pointer(PtrUInt(FThreads[I].PendingSig))) = -1) then
   begin
-    WriteLn(StdErr, '[ERROR] Failed to detach from process: ', SysErrorMessage(fpgeterrno));
+    WriteLn(StdErr, '[ERROR] Failed to detach from process: ', SysErrorMessage(FpGetErrno()));
     Exit;
   end;
 
@@ -543,10 +543,7 @@ begin
   Result := True;
 end;
 
-{ Threads
-
-  Inside this class a bare Continue calls the Continue method, not the
-  loop statement: loops here write System.Resume. }
+{ Threads }
 
 function TLinuxPtraceAdapter.ThreadIndex(ATid: TPid): Integer;
 var
@@ -562,7 +559,7 @@ function TLinuxPtraceAdapter.AddThread(ATid: TPid; ARunning: Boolean): Integer;
 begin
   Result := Length(FThreads);
   SetLength(FThreads, Result + 1);
-  FillChar(FThreads[Result], SizeOf(TLinuxThreadInfo), 0);
+  FillByte(FThreads[Result], SizeOf(TLinuxThreadInfo), 0);
   FThreads[Result].Tid := ATid;
   { A thread found running is a new one: its first stop is a SIGSTOP from
     the kernel, after which it needs the watchpoint registers. }
@@ -626,7 +623,7 @@ begin
   Result := FpWaitPid(-1, @Status, WAIT_ALL);
   gWaitingPID := -1;
   if Result = -1 then
-    WriteLn(StdErr, '[ERROR] Failed to wait for process: ', SysErrorMessage(fpgeterrno));
+    WriteLn(StdErr, '[ERROR] Failed to wait for process: ', SysErrorMessage(FpGetErrno()));
 end;
 
 { Wait until ATid reports, or the process ends (the main thread's exit is
@@ -645,10 +642,10 @@ begin
       if Result = FPID then
         Exit;
       RemoveThread(Result);
-      System.Resume;
+      Continue;
     end;
     if not WIFSTOPPED(Status) then
-      System.Resume;
+      Continue;
     Idx := ThreadIndex(Result);
     if Idx < 0 then
       Idx := AddThread(Result, True);
@@ -756,7 +753,7 @@ begin
       Exit;
     end;
     if (Status shr 16) <> 0 then
-      System.Resume;
+      Continue;
     Sig := WSTOPSIG(Status);
     if Sig = SIGSTOP then
       FThreads[Idx].StopSent := False
@@ -795,10 +792,10 @@ begin
     if WIFEXITED(Status) or WIFSIGNALED(Status) then
     begin
       RemoveThread(W);
-      System.Resume;
+      Continue;
     end;
     if not WIFSTOPPED(Status) then
-      System.Resume;
+      Continue;
     I := ThreadIndex(W);
     if I < 0 then
       I := AddThread(W, True);
@@ -1007,7 +1004,7 @@ begin
       if W <> FPID then
       begin
         RemoveThread(W);
-        System.Resume;
+        Continue;
       end;
       if WIFEXITED(Status) then
         WriteLn(StdErr, '[INFO] Process exited with code ', WEXITSTATUS(Status))
@@ -1018,7 +1015,7 @@ begin
       Exit(True);
     end;
     if not WIFSTOPPED(Status) then
-      System.Resume;
+      Continue;
 
     Idx := ThreadIndex(W);
     if Idx < 0 then
@@ -1032,7 +1029,7 @@ begin
         NoteClone(W);
       if ptrace(PTRACE_CONT, W, nil, nil) <> -1 then
         FThreads[Idx].Running := True;
-      System.Resume;
+      Continue;
     end;
 
     Sig := WSTOPSIG(Status);
@@ -1044,7 +1041,7 @@ begin
         SetupThread(Idx);
       if ptrace(PTRACE_CONT, W, nil, nil) <> -1 then
         FThreads[Idx].Running := True;
-      System.Resume;
+      Continue;
     end;
 
     if (Sig = SIGTRAP) or (Sig = SIGSTOP) or IsStopSignal(Sig) then
@@ -1104,7 +1101,7 @@ begin
     begin
       if ptrace(PTRACE_SINGLESTEP, FTid, nil, SignalToDeliver) = -1 then
       begin
-        WriteLn(StdErr, '[ERROR] Failed to single step: ', SysErrorMessage(fpgeterrno));
+        WriteLn(StdErr, '[ERROR] Failed to single step: ', SysErrorMessage(FpGetErrno()));
         Exit;
       end;
 
@@ -1394,11 +1391,11 @@ begin
     Exit;
   end;
 
-  FillChar(KernelRegs, SizeOf(KernelRegs), 0);
+  FillByte(KernelRegs, SizeOf(KernelRegs), 0);
 
   if ptrace(PTRACE_GETREGS, FTid, nil, @KernelRegs) = -1 then
   begin
-    WriteLn(StdErr, '[ERROR] Failed to get registers: ', SysErrorMessage(fpgeterrno));
+    WriteLn(StdErr, '[ERROR] Failed to get registers: ', SysErrorMessage(FpGetErrno()));
     Exit;
   end;
 
@@ -1508,11 +1505,11 @@ begin
   end;
 
   // First get current registers
-  FillChar(KernelRegs, SizeOf(KernelRegs), 0);
+  FillByte(KernelRegs, SizeOf(KernelRegs), 0);
 
   if ptrace(PTRACE_GETREGS, FTid, nil, @KernelRegs) = -1 then
   begin
-    WriteLn(StdErr, '[ERROR] Failed to get current registers: ', SysErrorMessage(fpgeterrno));
+    WriteLn(StdErr, '[ERROR] Failed to get current registers: ', SysErrorMessage(FpGetErrno()));
     Exit;
   end;
 
@@ -1554,7 +1551,7 @@ begin
   // Set the registers
   if ptrace(PTRACE_SETREGS, FTid, nil, @KernelRegs) = -1 then
   begin
-    WriteLn(StdErr, '[ERROR] Failed to set registers: ', SysErrorMessage(fpgeterrno));
+    WriteLn(StdErr, '[ERROR] Failed to set registers: ', SysErrorMessage(FpGetErrno()));
     Exit;
   end;
 
@@ -1748,7 +1745,7 @@ begin
 
       if ptrace(PTRACE_POKEDATA, FTid, Pointer(PtrUInt(Address)), Pointer(ModifiedData)) = -1 then
       begin
-        WriteLn(StdErr, '[ERROR] Failed to reactivate breakpoint: ', SysErrorMessage(fpgeterrno));
+        WriteLn(StdErr, '[ERROR] Failed to reactivate breakpoint: ', SysErrorMessage(FpGetErrno()));
         Exit(False);
       end;
 
@@ -1761,9 +1758,9 @@ begin
 
   // Read current instruction
   Data := ptrace(PTRACE_PEEKDATA, FTid, Pointer(PtrUInt(Address)), nil);
-  if (Data = -1) and (fpgeterrno <> 0) then
+  if (Data = -1) and (FpGetErrno() <> 0) then
   begin
-    WriteLn(StdErr, '[ERROR] Failed to read memory for breakpoint: ', SysErrorMessage(fpgeterrno));
+    WriteLn(StdErr, '[ERROR] Failed to read memory for breakpoint: ', SysErrorMessage(FpGetErrno()));
     Exit;
   end;
 
@@ -1780,7 +1777,7 @@ begin
   // Write breakpoint
   if ptrace(PTRACE_POKEDATA, FTid, Pointer(PtrUInt(Address)), Pointer(ModifiedData)) = -1 then
   begin
-    WriteLn(StdErr, '[ERROR] Failed to set breakpoint: ', SysErrorMessage(fpgeterrno));
+    WriteLn(StdErr, '[ERROR] Failed to set breakpoint: ', SysErrorMessage(FpGetErrno()));
     Exit;
   end;
 
@@ -1823,7 +1820,7 @@ begin
   if ptrace(PTRACE_POKEDATA, FTid, Pointer(PtrUInt(Address)),
             Pointer(FBreakpoints[Idx].OriginalData)) = -1 then
   begin
-    WriteLn(StdErr, '[ERROR] Failed to remove breakpoint: ', SysErrorMessage(fpgeterrno));
+    WriteLn(StdErr, '[ERROR] Failed to remove breakpoint: ', SysErrorMessage(FpGetErrno()));
     Exit;
   end;
 
@@ -1901,7 +1898,7 @@ begin
     FCommandLineArgs[I] := Args[I];
 
   if Length(Args) > 0 then
-    WriteLn(StdErr, '[INFO] Set command-line arguments: ', String.Join(' ', Args));
+    WriteLn(StdErr, '[INFO] Set command-line arguments: ', JoinStr(' ', Args));
 
   Result := True;
 end;
@@ -2112,7 +2109,7 @@ begin
 
   { 2. Save original byte at sentinel address }
   OrigData := ptrace(PTRACE_PEEKDATA, FTid, Pointer(PtrUInt(SentinelAddr)), nil);
-  if (OrigData = -1) and (fpgeterrno <> 0) then
+  if (OrigData = -1) and (FpGetErrno() <> 0) then
   begin
     WriteLn(StdErr, '[ERROR] InjectCall: failed to read memory at sentinel');
     Exit;

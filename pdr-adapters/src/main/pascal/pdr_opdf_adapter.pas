@@ -9,12 +9,11 @@
 }
 unit pdr_opdf_adapter;
 
-{$mode objfpc}{$H+}
-
 interface
 
 uses
-  Classes, SysUtils, Contnrs, opdf_types, opdf_io, opdf_demangle, pdr_binary, pdr_ports;
+  Streams,
+  Classes, SysUtils, Contnrs, Generics.Collections, opdf_types, opdf_streams, opdf_io, opdf_demangle, pdr_binary, pdr_ports;
 
 type
   { Pointer types for caching }
@@ -25,24 +24,43 @@ type
 
   { Cached unwind info — one per function that has unwind rules }
   TUnwindInfoEntry = record
-    LowPC: QWord;
-    HighPC: QWord;
+    LowPC: UInt64;
+    HighPC: UInt64;
     Rules: TUnwindRuleArray;
   end;
   PUnwindInfoEntry = ^TUnwindInfoEntry;
 
+  { A list addressed by index that also finds an item by name, as FPC's
+    TFPHashList does: Find gives the first item added under a name, and a
+    later item with the same name is kept in the list. }
+  TNamedList<T> = class
+  private
+    FItems: TList<T>;
+    FIndex: TDictionary<string, T>;
+    function GetItem(AIndex: Int): T;
+    function GetCount(): Int;
+  public
+    constructor Create();
+    procedure Add(const AName: string; AItem: T);
+    { The first item added under AName; nil (zero) when there is none }
+    function Find(const AName: string): T;
+    procedure Clear();
+    property Count: Int read GetCount;
+    property Items[AIndex: Int]: T read GetItem; default;
+  end;
+
   { Function scope information }
   TFunctionScope = record
-    ScopeID: Cardinal;      // low_pc address of function (unique identifier)
-    LowPC: QWord;           // Start address of function
-    HighPC: QWord;          // End address of function
+    ScopeID: UInt32;      // low_pc address of function (unique identifier)
+    LowPC: UInt64;           // Start address of function
+    HighPC: UInt64;          // End address of function
     Name: String;           // Function name
-    DeclIndex: Word;        // Declaration order in parent scope
+    DeclIndex: UInt16;        // Declaration order in parent scope
     { OPDF_FLAG_SCOPE_PARENT producers link a nested routine to its
       enclosing one; Linked is False for files without the flag, where
       ParentScopeID is unknown and the DeclIndex heuristic applies. }
     Linked: Boolean;
-    ParentScopeID: Cardinal; // enclosing routine's ScopeID; 0 = top-level
+    ParentScopeID: UInt32; // enclosing routine's ScopeID; 0 = top-level
   end;
   PFunctionScope = ^TFunctionScope;
 
@@ -50,15 +68,16 @@ type
   TLocalVariableInfo = record
     Name: String;           // Variable name
     TypeID: TTypeID;        // Type identifier
-    ScopeID: Cardinal;      // Function scope ID
+    ScopeID: UInt32;      // Function scope ID
     LocationExpr: Byte;     // Location expression type (1=RBP-relative, 5=open-array)
-    LocationData: LongInt;  // RBP offset (signed)
-    CompanionData: LongInt; // Open-array (LocationExpr=5): companion _high slot offset
-    DeclIndex: Word;        // Declaration order in parent scope
+    LocationData: Int32;  // RBP offset (signed)
+    CompanionData: Int32; // Open-array (LocationExpr=5): companion _high slot offset
+    DeclIndex: UInt16;        // Declaration order in parent scope
     IsParameter: Boolean;   // Named by a recParameter of the same scope
   end;
   PLocalVariableInfo = ^TLocalVariableInfo;
   TLocalVariableArray = array of TLocalVariableInfo;
+  TLocalVariableList = TList<PLocalVariableInfo>;
 
   { Open-addressing hash table for TypeID -> PTypeInfo mapping.
     Uses linear probing with power-of-two capacity. Supports hash-based
@@ -73,64 +92,68 @@ type
       end;
     var
       FSlots: array of TSlot;
-      FCapacity: Integer;
-      FCount: Integer;
-      FAllItems: TFPList;
+      FCapacity: Int;
+      FCount: Int;
+      FAllItems: TList<PTypeInfo>;
       procedure Grow;
-      function GetCount: Integer;
+      function GetCount: Int;
   public
     constructor Create;
     destructor Destroy; override;
     procedure Add(TypeID: TTypeID; PType: PTypeInfo);
     function Find(TypeID: TTypeID): PTypeInfo;
-    property Count: Integer read GetCount;
-    function GetItem(Index: Integer): PTypeInfo;
+    property Count: Int read GetCount;
+    function GetItem(Index: Int): PTypeInfo;
     procedure Clear;
   end;
 
   { OPDF Reader Adapter - implements IDebugInfoReader }
+  { One collision remap: a type ID that hashed to an ID already in use,
+    and the synthetic ID it was given instead }
+  TCollisionRemapEntry = record
+    OrigTypeID: TTypeID;
+    SyntheticTypeID: TTypeID;
+  end;
+
   TOPDFReaderAdapter = class(TObject, IDebugInfoReader)
   private
     FBinaryPath: String;
     FOPDFPath: String;
     FReader: TOPDFReader;
-    FStream: TStream;
+    FStream: TMemoryInputStream;
     FHeader: TOPDFHeader;
 
     { Internal dictionaries for fast lookup }
     FTypes: TTypeMap;               // TypeID -> TTypeInfo
-    FVariables: TFPHashList;        // Variable name -> TVariableInfo
-    FLineInfo: TFPList;             // List of TLineInfo records
-    FFunctionScopes: TFPList;       // List of TFunctionScope records
-    FLocalVariables: TFPHashList;   // ScopeID -> TList of TLocalVariableInfo
+    FVariables: TNamedList<PVariableInfo>;
+    FLineInfo: TList<PLineInfo>;
+    FFunctionScopes: TList<PFunctionScope>;
+    FLocalVariables: TNamedList<TLocalVariableList>; // by ScopeID
     FParameterKeys: TStringList;    // 'ScopeID:name' of each routine parameter (while loading)
-    FConstants: TFPHashList;         // Constant name -> TConstantInfo
-    FUnwindInfos: TFPList;           // List of PUnwindInfoEntry (sorted by LowPC)
+    FConstants: TNamedList<PConstantInfo>;
+    FUnwindInfos: TList<PUnwindInfoEntry>; // sorted by LowPC
     { RTL-helper address table, indexed by Ord(TRuntimeHelperKind).  A small
       fixed set keyed by ordinal — the producer emits at most one record per
       kind.  FRuntimeHelperSet[k] is True once a recRuntimeHelper for kind k
       has been loaded; the address is slide-adjusted in SetSlide. }
-    FRuntimeHelperAddr: array[TRuntimeHelperKind] of QWord;
+    FRuntimeHelperAddr: array[TRuntimeHelperKind] of UInt64;
     FRuntimeHelperSet: array[TRuntimeHelperKind] of Boolean;
     FLoaded: Boolean;
-    FSlide: QWord;
+    FSlide: UInt64;
 
     { Collision remap — maps original TypeID to synthetic TypeID for the
       extremely rare case where two different types hash to the same value.
       Expected size: 0 in virtually all cases. }
-    FCollisionRemap: array of record
-      OrigTypeID: TTypeID;
-      SyntheticTypeID: TTypeID;
-    end;
-    FCollisionCount: Integer;
+    FCollisionRemap: array of TCollisionRemapEntry;
+    FCollisionCount: Int;
     FNextSyntheticTypeID: TTypeID;
 
     { Helper methods }
     procedure ClearCache;
     function FindOPDFFile(const BinaryPath: String): String;
-    function GetCurrentFunctionScope(RIP: QWord): Cardinal;
-    function FindScope(ScopeID: Cardinal): PFunctionScope;
-    function FindLocalVariablesInScope(ScopeID: Cardinal): TLocalVariableArray;
+    function GetCurrentFunctionScope(RIP: UInt64): UInt32;
+    function FindScope(ScopeID: UInt32): PFunctionScope;
+    function FindLocalVariablesInScope(ScopeID: UInt32): TLocalVariableArray;
     function CollisionRemap(TypeID: TTypeID): TTypeID;
     function ResolveTypeCollision(OrigTypeID: TTypeID; const TypeName: String;
       out GlobalTypeID: TTypeID): Byte;
@@ -141,7 +164,7 @@ type
     { IDebugInfoReader implementation }
     function Load(const BinaryPath: String): Boolean;
     function FindVariable(const Name: String; out VarInfo: TVariableInfo): Boolean;
-    function FindVariableWithScope(const Name: String; RIP: QWord;
+    function FindVariableWithScope(const Name: String; RIP: UInt64;
                                    out VarInfo: TVariableInfo): Boolean;
     function FindType(TypeID: TTypeID; out TypeInfo: TTypeInfo): Boolean;
     function GetGlobalVariables: TStringArray;
@@ -149,24 +172,62 @@ type
     function GetPointerSize: Byte;
     function DynArrayLen32: Boolean;
     function DynArrayLen64: Boolean;
-    function FindAddressByLine(const FileName: String; LineNum: Cardinal;
-                              out Address: QWord): Boolean;
-    function FindLineByAddress(Address: QWord; out LineInfo: TLineInfo): Boolean;
+    function FindAddressByLine(const FileName: String; LineNum: UInt32;
+                              out Address: UInt64): Boolean;
+    function FindLineByAddress(Address: UInt64; out LineInfo: TLineInfo): Boolean;
     function GetFileLineEntries(const FileName: String): TLineInfoArray;
-    function FindFunctionByAddress(Address: QWord; out FuncInfo: TFunctionInfo): Boolean;
-    function GetScopeLocals(RIP: QWord): TVariableInfoArray;
-    function GetScopeLocalsWithParents(RIP: QWord): TVariableInfoArray;
+    function FindFunctionByAddress(Address: UInt64; out FuncInfo: TFunctionInfo): Boolean;
+    function GetScopeLocals(RIP: UInt64): TVariableInfoArray;
+    function GetScopeLocalsWithParents(RIP: UInt64): TVariableInfoArray;
     function FindFunctionByName(const Name: String;
       out FuncInfo: TFunctionInfo): Boolean;
     function FindConstant(const Name: String; out ConstInfo: TConstantInfo): Boolean;
     function FindTypeByName(const Name: String; out TypeInfo: TTypeInfo): Boolean;
-    procedure SetSlide(ASlide: QWord);
-    function FindUnwindEntry(Address: QWord; out Entry: TUnwindEntry): Boolean;
+    procedure SetSlide(ASlide: UInt64);
+    function FindUnwindEntry(Address: UInt64; out Entry: TUnwindEntry): Boolean;
     function FindRuntimeHelper(Kind: TRuntimeHelperKind;
-      out Address: QWord): Boolean;
+      out Address: UInt64): Boolean;
   end;
 
 implementation
+
+{ TNamedList<T> }
+
+constructor TNamedList<T>.Create();
+begin
+  inherited Create();
+  FItems := TList<T>.Create();
+  FIndex := TDictionary<string, T>.Create();
+end;
+
+function TNamedList<T>.GetItem(AIndex: Int): T;
+begin
+  Result := FItems[AIndex];
+end;
+
+function TNamedList<T>.GetCount(): Int;
+begin
+  Result := FItems.Count;
+end;
+
+procedure TNamedList<T>.Add(const AName: string; AItem: T);
+begin
+  FItems.Add(AItem);
+  if not FIndex.ContainsKey(AName) then
+    FIndex.Add(AName, AItem);
+end;
+
+function TNamedList<T>.Find(const AName: string): T;
+begin
+  { a miss leaves Result zero, which TryGetValue stores }
+  FIndex.TryGetValue(AName, Result);
+end;
+
+procedure TNamedList<T>.Clear();
+begin
+  FItems.Clear();
+  FIndex.Clear();
+end;
 
 { TTypeMap — open-addressing hash table with linear probing }
 
@@ -176,34 +237,34 @@ const
 
 constructor TTypeMap.Create;
 begin
-  inherited Create;
+  inherited Create();
   FCapacity := TYPEMAP_INITIAL_CAPACITY;
   SetLength(FSlots, FCapacity);
-  FillChar(FSlots[0], FCapacity * SizeOf(TSlot), 0);
+  FillByte(FSlots[0], FCapacity * SizeOf(TSlot), 0);
   FCount := 0;
-  FAllItems := TFPList.Create;
+  FAllItems := TList<PTypeInfo>.Create();
 end;
 
 destructor TTypeMap.Destroy;
 begin
-  FAllItems.Free;
-  inherited Destroy;
+  FAllItems.Free();
+  inherited Destroy();
 end;
 
 procedure TTypeMap.Grow;
 var
   OldSlots: array of TSlot;
-  OldCapacity, I, Idx: Integer;
+  OldCapacity, I, Idx: Int;
 begin
   OldSlots := FSlots;
   OldCapacity := FCapacity;
   FCapacity := FCapacity * 2;
   SetLength(FSlots, FCapacity);
-  FillChar(FSlots[0], FCapacity * SizeOf(TSlot), 0);
+  FillByte(FSlots[0], FCapacity * SizeOf(TSlot), 0);
   for I := 0 to OldCapacity - 1 do
     if OldSlots[I].Occupied then
     begin
-      Idx := Integer(OldSlots[I].TypeID) and (FCapacity - 1);
+      Idx := Int(OldSlots[I].TypeID) and (FCapacity - 1);
       while FSlots[Idx].Occupied do
         Idx := (Idx + 1) and (FCapacity - 1);
       FSlots[Idx] := OldSlots[I];
@@ -212,11 +273,11 @@ end;
 
 procedure TTypeMap.Add(TypeID: TTypeID; PType: PTypeInfo);
 var
-  Idx: Integer;
+  Idx: Int;
 begin
   if FCount * 100 >= FCapacity * TYPEMAP_LOAD_FACTOR_PCT then
-    Grow;
-  Idx := Integer(TypeID) and (FCapacity - 1);
+    Grow();
+  Idx := Int(TypeID) and (FCapacity - 1);
   while FSlots[Idx].Occupied do
   begin
     if FSlots[Idx].TypeID = TypeID then
@@ -237,10 +298,10 @@ end;
 
 function TTypeMap.Find(TypeID: TTypeID): PTypeInfo;
 var
-  Idx: Integer;
+  Idx: Int;
 begin
   Result := nil;
-  Idx := Integer(TypeID) and (FCapacity - 1);
+  Idx := Int(TypeID) and (FCapacity - 1);
   while FSlots[Idx].Occupied do
   begin
     if FSlots[Idx].TypeID = TypeID then
@@ -252,12 +313,12 @@ begin
   end;
 end;
 
-function TTypeMap.GetCount: Integer;
+function TTypeMap.GetCount: Int;
 begin
   Result := FAllItems.Count;
 end;
 
-function TTypeMap.GetItem(Index: Integer): PTypeInfo;
+function TTypeMap.GetItem(Index: Int): PTypeInfo;
 begin
   Result := PTypeInfo(FAllItems[Index]);
 end;
@@ -265,24 +326,24 @@ end;
 procedure TTypeMap.Clear;
 begin
   if FCapacity > 0 then
-    FillChar(FSlots[0], FCapacity * SizeOf(TSlot), 0);
+    FillByte(FSlots[0], FCapacity * SizeOf(TSlot), 0);
   FCount := 0;
-  FAllItems.Clear;
+  FAllItems.Clear();
 end;
 
 { TOPDFReaderAdapter }
 
 constructor TOPDFReaderAdapter.Create;
 begin
-  inherited Create;
-  FTypes := TTypeMap.Create;
-  FVariables := TFPHashList.Create;
-  FLineInfo := TFPList.Create;
-  FFunctionScopes := TFPList.Create;
-  FLocalVariables := TFPHashList.Create;
-  FParameterKeys := TStringList.Create;
-  FConstants := TFPHashList.Create;
-  FUnwindInfos := TFPList.Create;
+  inherited Create();
+  FTypes := TTypeMap.Create();
+  FVariables := TNamedList<PVariableInfo>.Create();
+  FLineInfo := TList<PLineInfo>.Create();
+  FFunctionScopes := TList<PFunctionScope>.Create();
+  FLocalVariables := TNamedList<TLocalVariableList>.Create();
+  FParameterKeys := TStringList.Create();
+  FConstants := TNamedList<PConstantInfo>.Create();
+  FUnwindInfos := TList<PUnwindInfoEntry>.Create();
   SetLength(FCollisionRemap, 0);
   FCollisionCount := 0;
   FReader := nil;
@@ -293,25 +354,25 @@ end;
 
 destructor TOPDFReaderAdapter.Destroy;
 begin
-  ClearCache;
-  FTypes.Free;
-  FVariables.Free;
-  FConstants.Free;
-  FUnwindInfos.Free;
+  ClearCache();
+  FTypes.Free();
+  FVariables.Free();
+  FConstants.Free();
+  FUnwindInfos.Free();
   SetLength(FCollisionRemap, 0);
-  FLineInfo.Free;
-  FFunctionScopes.Free;
-  FLocalVariables.Free;
-  FParameterKeys.Free;
-  inherited Destroy;
+  FLineInfo.Free();
+  FFunctionScopes.Free();
+  FLocalVariables.Free();
+  FParameterKeys.Free();
+  inherited Destroy();
 end;
 
 procedure TOPDFReaderAdapter.ClearCache;
 var
-  I, J: Integer;
+  I, J: Int;
   TypeInfo: TTypeInfo;
   VarInfo: TVariableInfo;
-  LocalList: TFPList;
+  LocalList: TLocalVariableList;
 begin
   // Free cached type info
   for I := 0 to FTypes.Count - 1 do
@@ -328,7 +389,7 @@ begin
       Dispose(TypeInfo.InterfaceInfo);
     Dispose(FTypes.GetItem(I));
   end;
-  FTypes.Clear;
+  FTypes.Clear();
 
   // Free cached variable info
   for I := 0 to FVariables.Count - 1 do
@@ -336,52 +397,52 @@ begin
     VarInfo := TVariableInfo(FVariables[I]^);
     Dispose(PVariableInfo(FVariables[I]));
   end;
-  FVariables.Clear;
+  FVariables.Clear();
 
   // Free cached constant info
   for I := 0 to FConstants.Count - 1 do
     Dispose(PConstantInfo(FConstants[I]));
-  FConstants.Clear;
+  FConstants.Clear();
 
   // Free cached line info
   for I := 0 to FLineInfo.Count - 1 do
   begin
     Dispose(PLineInfo(FLineInfo[I]));
   end;
-  FLineInfo.Clear;
+  FLineInfo.Clear();
 
   // Free function scopes
   for I := 0 to FFunctionScopes.Count - 1 do
   begin
     Dispose(PFunctionScope(FFunctionScopes[I]));
   end;
-  FFunctionScopes.Clear;
+  FFunctionScopes.Clear();
 
   // Free local variables (stored in lists)
   for I := 0 to FLocalVariables.Count - 1 do
   begin
-    LocalList := TFPList(FLocalVariables[I]);
+    LocalList := FLocalVariables[I];
     for J := 0 to LocalList.Count - 1 do
       Dispose(PLocalVariableInfo(LocalList[J]));
-    LocalList.Free;
+    LocalList.Free();
   end;
-  FLocalVariables.Clear;
+  FLocalVariables.Clear();
 
   // Free unwind info entries
   for I := 0 to FUnwindInfos.Count - 1 do
     Dispose(PUnwindInfoEntry(FUnwindInfos[I]));
-  FUnwindInfos.Clear;
+  FUnwindInfos.Clear();
 
   // Reset RTL-helper table
-  FillChar(FRuntimeHelperAddr, SizeOf(FRuntimeHelperAddr), 0);
-  FillChar(FRuntimeHelperSet, SizeOf(FRuntimeHelperSet), 0);
+  FillByte(FRuntimeHelperAddr, SizeOf(FRuntimeHelperAddr), 0);
+  FillByte(FRuntimeHelperSet, SizeOf(FRuntimeHelperSet), 0);
 
   SetLength(FCollisionRemap, 0);
   FCollisionCount := 0;
 
   // Free reader and stream
-  FreeAndNil(FReader);
-  FreeAndNil(FStream);
+  FReader := nil;
+  FStream := nil;
 
   FLoaded := False;
 end;
@@ -414,12 +475,22 @@ begin
   Result := '';
 end;
 
+{ The bytes of a string constant as a string }
+function BytesToStr(const ABytes: TBytes): String;
+var
+  I: Int;
+begin
+  SetLength(Result, Length(ABytes));
+  for I := 0 to High(ABytes) do
+    Result[I] := ABytes[I];
+end;
+
 function FormatConstantValue(ConstKind: Byte; const ValueBytes: TBytes): String;
 var
   IVal: Int64;
-  DVal: Double;
+  DVal: Float64;
   B: Byte;
-  I: Integer;
+  I: Int;
   InStr: Boolean;
 begin
   case ConstKind of
@@ -476,7 +547,7 @@ begin
     Ord(ckReal):
       begin
         if Length(ValueBytes) >= 8 then
-          DVal := PDouble(@ValueBytes[0])^
+          DVal := PFloat64(@ValueBytes[0])^
         else
           DVal := 0;
         Result := FloatToStr(DVal);
@@ -520,7 +591,7 @@ const
 
 function TOPDFReaderAdapter.CollisionRemap(TypeID: TTypeID): TTypeID;
 var
-  I: Integer;
+  I: Int;
 begin
   Result := TypeID;
   for I := 0 to FCollisionCount - 1 do
@@ -600,6 +671,7 @@ var
   DefRuntimeHelper: TDefRuntimeHelper;
   ConstBytes: TBytes;
   ConstName: String;
+  NewIdx: Int;
   PConst: PConstantInfo;
   ClassFields: TFieldDescriptorArray;
   ClassFieldNames: array of String;
@@ -615,28 +687,29 @@ var
   WriteMethName: String;
   FileName: String;
   FunctionName: String;
-  LocationData: LongInt;
-  CompanionData: LongInt;
+  LocationData: Int32;
+  CompanionData: Int32;
   PType: PTypeInfo;
   PVar: PVariableInfo;
   PLine: PLineInfo;
   PLocal: PLocalVariableInfo;
   PScope: PFunctionScope;
-  LocalList: TFPList;
-  I: Integer;
-  ELFStream: TMemoryStream;
+  LocalList: TLocalVariableList;
+  I: Int;
+  ELFStream: TMemoryInputStream;
+  OPDFData: string;
   BinaryReader: IBinaryReader;
   RecStartPos: Int64;
   Resolution: Byte;
   GlobalTypeID: TTypeID;
-  ScopeBase, MaxScopeID: Cardinal;
+  ScopeBase, MaxScopeID: UInt32;
   BlockLinked: Boolean;
-  ParentID: Cardinal;
-  LastScopeID: Cardinal;
+  ParentID: UInt32;
+  LastScopeID: UInt32;
 
   { A block's ScopeIDs restart (each unit's emitter numbers its own), so
     each block's are offset past the previous blocks'. }
-  function MapScope(AID: Cardinal): Cardinal;
+  function MapScope(AID: UInt32): UInt32;
   begin
     if AID = 0 then
       Exit(0);
@@ -650,10 +723,10 @@ begin
   ScopeBase := 0;
   MaxScopeID := 0;
   LastScopeID := 0;
-  FParameterKeys.Clear;
+  FParameterKeys.Clear();
 
   // Clear any previously loaded data
-  ClearCache;
+  ClearCache();
 
   FNextSyntheticTypeID := $80000000;
 
@@ -686,20 +759,18 @@ begin
 
     WriteLn(StdErr, '[INFO] Loading OPDF file: ', FOPDFPath);
 
-    try
-      FStream := TFileStream.Create(FOPDFPath, fmOpenRead or fmShareDenyWrite);
-      FReader := TOPDFReader.Create(FStream);
-    except
-      on E: Exception do
-      begin
-        WriteLn(StdErr, '[ERROR] Failed to open OPDF file: ', E.Message);
-        Exit;
-      end;
+    OPDFData := ReadFile(FOPDFPath);
+    if OPDFData = '' then
+    begin
+      WriteLn(StdErr, '[ERROR] Failed to read OPDF file: ', FOPDFPath);
+      Exit;
     end;
+    FStream := TMemoryInputStream.Create(OPDFData);
+    FReader := TOPDFReader.Create(FStream);
   end;
 
   // Read and validate header
-  if not FReader.ReadHeader then
+  if not FReader.ReadHeader() then
   begin
     WriteLn(StdErr, '[ERROR] Cannot load debug information: ', FReader.Error);
     Exit;
@@ -725,15 +796,15 @@ begin
   // Read all records and cache them.
   // The .opdf section contains one OPDF header per compilation unit (linker-concatenated).
   // When we encounter a header, skip it and continue reading records.
-  while not FReader.AtEnd do
+  while not FReader.AtEnd() do
   begin
     { Check if we're at another OPDF header (next compilation unit) }
-    if FReader.TryReadNextHeader then
+    if FReader.TryReadNextHeader() then
     begin
       ScopeBase := MaxScopeID;
       BlockLinked := (FReader.Header.Flags and OPDF_FLAG_SCOPE_PARENT) <> 0;
       if gVerbose then
-        WriteLn(StdErr, '[DEBUG] New OPDF header at offset 0x', IntToHex(FStream.Position - SizeOf(TOPDFHeader), 1));
+        WriteLn(StdErr, '[DEBUG] New OPDF header at offset 0x', IntToHex(FStream.Position() - SizeOf(TOPDFHeader), 1));
       Continue;
     end;
 
@@ -749,7 +820,7 @@ begin
       Break;
 
     { Save position after header so we can ensure correct alignment }
-    RecStartPos := FStream.Position;
+    RecStartPos := FStream.Position();
 
     RecType := TOPDFRecordType(RecHeader.RecType);
 
@@ -762,7 +833,6 @@ begin
             if Resolution <> TR_DUPLICATE then
             begin
               New(PType);
-              FillChar(PType^, SizeOf(TTypeInfo), 0);
               PType^.TypeID := GlobalTypeID;
               PType^.Name := TFPCDemangler.DemangleGenericName(TypeName);
               PType^.Size := DefPrimitive.SizeInBytes;
@@ -789,7 +859,6 @@ begin
             if Resolution <> TR_DUPLICATE then
             begin
               New(PType);
-              FillChar(PType^, SizeOf(TTypeInfo), 0);
               PType^.TypeID := GlobalTypeID;
               PType^.Name := TFPCDemangler.DemangleGenericName(TypeName);
               PType^.Size := DefShortString.MaxLength + 1; // Length byte + data
@@ -810,7 +879,6 @@ begin
             if Resolution <> TR_DUPLICATE then
             begin
               New(PType);
-              FillChar(PType^, SizeOf(TTypeInfo), 0);
               PType^.TypeID := GlobalTypeID;
               PType^.Name := TFPCDemangler.DemangleGenericName(TypeName);
               PType^.Size := FHeader.PointerSize;
@@ -835,13 +903,12 @@ begin
             if Resolution <> TR_DUPLICATE then
             begin
               New(PType);
-              FillChar(PType^, SizeOf(TTypeInfo), 0);
               PType^.TypeID := GlobalTypeID;
               PType^.Name := TFPCDemangler.DemangleGenericName(TypeName);
               PType^.Size := FHeader.PointerSize;
               PType^.IsSigned := False;
               // Distinguish UnicodeString vs WideString by name
-              if Pos('Wide', TypeName) > 0 then
+              if Pos('Wide', TypeName) >= 0 then
                 PType^.Category := tcWideString
               else
                 PType^.Category := tcUnicodeString;
@@ -864,7 +931,6 @@ begin
             if Resolution <> TR_DUPLICATE then
             begin
               New(PType);
-              FillChar(PType^, SizeOf(TTypeInfo), 0);
               PType^.TypeID            := GlobalTypeID;
               PType^.Name              := TypeName;
               PType^.Size              := FHeader.PointerSize;
@@ -917,7 +983,6 @@ begin
             if Resolution <> TR_DUPLICATE then
             begin
               New(PType);
-              FillChar(PType^, SizeOf(TTypeInfo), 0);
               PType^.TypeID := GlobalTypeID;
               PType^.Name := TFPCDemangler.DemangleGenericName(TypeName);
               PType^.Size := FHeader.PointerSize;  // Classes are pointers
@@ -951,10 +1016,10 @@ begin
           begin
             { Get or create local variables list for this scope }
             DefLocalVar.ScopeID := MapScope(DefLocalVar.ScopeID);
-            LocalList := TFPList(FLocalVariables.Find(IntToStr(DefLocalVar.ScopeID)));
+            LocalList := FLocalVariables.Find(IntToStr(DefLocalVar.ScopeID));
             if not Assigned(LocalList) then
             begin
-              LocalList := TFPList.Create;
+              LocalList := TLocalVariableList.Create();
               FLocalVariables.Add(IntToStr(DefLocalVar.ScopeID), LocalList);
             end;
 
@@ -981,8 +1046,8 @@ begin
             { OPDF_FLAG_SCOPE_PARENT: the ParentScopeID after the name }
             ParentID := 0;
             if BlockLinked and
-               (FStream.Position + SizeOf(Cardinal) <= RecStartPos + RecHeader.RecSize) then
-              FStream.Read(ParentID, SizeOf(ParentID));
+               (FStream.Position() + SizeOf(UInt32) <= RecStartPos + RecHeader.RecSize) then
+              FStream.Read(@ParentID, SizeOf(ParentID));
             { Add function scope to cache }
             New(PScope);
             PScope^.ScopeID := MapScope(DefFunctionScope.ScopeID);
@@ -1006,7 +1071,6 @@ begin
             if Resolution <> TR_DUPLICATE then
             begin
               New(PType);
-              FillChar(PType^, SizeOf(TTypeInfo), 0);
               PType^.TypeID := GlobalTypeID;
               PType^.Name := TFPCDemangler.DemangleGenericName(TypeName);
               PType^.Size := 0;  // Arrays have variable size
@@ -1027,7 +1091,7 @@ begin
               begin
                 SetLength(PType^.Bounds, DefArray.Dimensions);
                 for I := 0 to DefArray.Dimensions - 1 do
-                  FStream.Read(PType^.Bounds[I], SizeOf(TArrayBound));
+                  FStream.Read(@PType^.Bounds[I], SizeOf(TArrayBound));
               end
               else
                 SetLength(PType^.Bounds, 0);
@@ -1045,7 +1109,6 @@ begin
             if Resolution <> TR_DUPLICATE then
             begin
               New(PType);
-              FillChar(PType^, SizeOf(TTypeInfo), 0);
               PType^.TypeID := GlobalTypeID;
               PType^.Name := TFPCDemangler.DemangleGenericName(TypeName);
               PType^.Size := FHeader.PointerSize;
@@ -1067,7 +1130,6 @@ begin
             if Resolution <> TR_DUPLICATE then
             begin
               New(PType);
-              FillChar(PType^, SizeOf(TTypeInfo), 0);
               PType^.TypeID := GlobalTypeID;
               PType^.Name := TFPCDemangler.DemangleGenericName(TypeName);
               PType^.Size := DefRecord.TotalSize;
@@ -1099,7 +1161,6 @@ begin
             if Resolution <> TR_DUPLICATE then
             begin
               New(PType);
-              FillChar(PType^, SizeOf(TTypeInfo), 0);
               PType^.TypeID := GlobalTypeID;
               PType^.Name := TFPCDemangler.DemangleGenericName(TypeName);
               PType^.Size := DefEnum.SizeInBytes;
@@ -1128,7 +1189,6 @@ begin
             if Resolution <> TR_DUPLICATE then
             begin
               New(PType);
-              FillChar(PType^, SizeOf(TTypeInfo), 0);
               PType^.TypeID := GlobalTypeID;
               PType^.Name := TFPCDemangler.DemangleGenericName(TypeName);
               PType^.Size := DefSet.SizeInBytes;
@@ -1154,17 +1214,15 @@ begin
               { Append to Properties array }
               SetLength(PType^.ClassInfo^.Properties,
                         Length(PType^.ClassInfo^.Properties) + 1);
-              with PType^.ClassInfo^.Properties[High(PType^.ClassInfo^.Properties)] do
-              begin
-                Name := VarName;
-                TypeID := DefProperty.PropertyTypeID;
-                ReadKind  := TPropertyAccessKind(DefProperty.ReadType);
-                WriteKind := TPropertyAccessKind(DefProperty.WriteType);
-                ReadOffset  := DefProperty.ReadAddr;
-                WriteOffset := DefProperty.WriteAddr;
-                ReadMethodName := ReadMethName;
-                WriteMethodName := WriteMethName;
-              end;
+              NewIdx := High(PType^.ClassInfo^.Properties);
+              PType^.ClassInfo^.Properties[NewIdx].Name := VarName;
+              PType^.ClassInfo^.Properties[NewIdx].TypeID := DefProperty.PropertyTypeID;
+              PType^.ClassInfo^.Properties[NewIdx].ReadKind  := TPropertyAccessKind(DefProperty.ReadType);
+              PType^.ClassInfo^.Properties[NewIdx].WriteKind := TPropertyAccessKind(DefProperty.WriteType);
+              PType^.ClassInfo^.Properties[NewIdx].ReadOffset  := DefProperty.ReadAddr;
+              PType^.ClassInfo^.Properties[NewIdx].WriteOffset := DefProperty.WriteAddr;
+              PType^.ClassInfo^.Properties[NewIdx].ReadMethodName := ReadMethName;
+              PType^.ClassInfo^.Properties[NewIdx].WriteMethodName := WriteMethName;
             end;
           end;
         end;
@@ -1191,7 +1249,6 @@ begin
             if Resolution <> TR_DUPLICATE then
             begin
               New(PType);
-              FillChar(PType^, SizeOf(TTypeInfo), 0);
               PType^.TypeID := GlobalTypeID;
               PType^.Name := TFPCDemangler.DemangleGenericName(TypeName);
               PType^.Size := FHeader.PointerSize;  // Interface is a pointer
@@ -1240,12 +1297,10 @@ begin
             begin
               SetLength(PType^.ClassInfo^.ClassVars,
                         Length(PType^.ClassInfo^.ClassVars) + 1);
-              with PType^.ClassInfo^.ClassVars[High(PType^.ClassInfo^.ClassVars)] do
-              begin
-                Name    := VarName;
-                TypeID  := DefClassVar.VarTypeID;
-                Address := DefClassVar.Address;
-              end;
+              NewIdx := High(PType^.ClassInfo^.ClassVars);
+              PType^.ClassInfo^.ClassVars[NewIdx].Name    := VarName;
+              PType^.ClassInfo^.ClassVars[NewIdx].TypeID  := DefClassVar.VarTypeID;
+              PType^.ClassInfo^.ClassVars[NewIdx].Address := DefClassVar.Address;
             end;
           end;
         end;
@@ -1260,30 +1315,26 @@ begin
             begin
               SetLength(PType^.ClassInfo^.ClassConsts,
                         Length(PType^.ClassInfo^.ClassConsts) + 1);
-              with PType^.ClassInfo^.ClassConsts[High(PType^.ClassInfo^.ClassConsts)] do
+              NewIdx := High(PType^.ClassInfo^.ClassConsts);
+              PType^.ClassInfo^.ClassConsts[NewIdx].Name     := ConstName;
+              PType^.ClassInfo^.ClassConsts[NewIdx].TypeID   := DefClassConst.TypeID;
+              PType^.ClassInfo^.ClassConsts[NewIdx].Kind     := DefClassConst.ConstKind;
+              PType^.ClassInfo^.ClassConsts[NewIdx].OrdValue := 0;
+              PType^.ClassInfo^.ClassConsts[NewIdx].DblValue := 0.0;
+              PType^.ClassInfo^.ClassConsts[NewIdx].StrValue := '';
+              if DefClassConst.ConstKind = Ord(ckOrd) then
               begin
-                Name     := ConstName;
-                TypeID   := DefClassConst.TypeID;
-                Kind     := DefClassConst.ConstKind;
-                OrdValue := 0;
-                DblValue := 0.0;
-                StrValue := '';
-                if DefClassConst.ConstKind = Ord(ckOrd) then
-                begin
-                  if Length(ConstBytes) >= 8 then
-                    OrdValue := PInt64(@ConstBytes[0])^;
-                end
-                else if DefClassConst.ConstKind = Ord(ckReal) then
-                begin
-                  if Length(ConstBytes) >= 8 then
-                    DblValue := PDouble(@ConstBytes[0])^;
-                end
-                else if DefClassConst.ConstKind in [Ord(ckString), Ord(ckWideStr)] then
-                begin
-                  SetLength(StrValue, Length(ConstBytes));
-                  if Length(ConstBytes) > 0 then
-                    Move(ConstBytes[0], StrValue[1], Length(ConstBytes));
-                end;
+                if Length(ConstBytes) >= 8 then
+                  PType^.ClassInfo^.ClassConsts[NewIdx].OrdValue := PInt64(@ConstBytes[0])^;
+              end
+              else if DefClassConst.ConstKind = Ord(ckReal) then
+              begin
+                if Length(ConstBytes) >= 8 then
+                  PType^.ClassInfo^.ClassConsts[NewIdx].DblValue := PFloat64(@ConstBytes[0])^;
+              end
+              else if DefClassConst.ConstKind in [Ord(ckString), Ord(ckWideStr)] then
+              begin
+                PType^.ClassInfo^.ClassConsts[NewIdx].StrValue := BytesToStr(ConstBytes);
               end;
             end;
           end;
@@ -1319,7 +1370,7 @@ begin
     { Ensure stream is at correct position for next record.
       Some readers may not consume all payload bytes (e.g. ReadArray
       doesn't read static array bounds). This guarantees alignment. }
-    FStream.Position := RecStartPos + RecHeader.RecSize;
+    FStream.Seek(RecStartPos + RecHeader.RecSize, soBeginning);
   end;
 
   WriteLn(StdErr, '[INFO] Loaded ', FTypes.Count, ' type(s), ', FVariables.Count,
@@ -1337,7 +1388,7 @@ end;
 function TOPDFReaderAdapter.FindVariable(const Name: String; out VarInfo: TVariableInfo): Boolean;
 var
   PVar: PVariableInfo;
-  I: Integer;
+  I: Int;
   DemangledName: String;
   SearchName: String;
 begin
@@ -1380,9 +1431,9 @@ begin
     WriteLn(StdErr, '[DEBUG] Variable not found: ', Name);
 end;
 
-function TOPDFReaderAdapter.FindScope(ScopeID: Cardinal): PFunctionScope;
+function TOPDFReaderAdapter.FindScope(ScopeID: UInt32): PFunctionScope;
 var
-  I: Integer;
+  I: Int;
 begin
   for I := 0 to FFunctionScopes.Count - 1 do
   begin
@@ -1394,17 +1445,17 @@ begin
 end;
 
 { Find variable with scope awareness - checks local variables first, then globals }
-function TOPDFReaderAdapter.FindVariableWithScope(const Name: String; RIP: QWord;
+function TOPDFReaderAdapter.FindVariableWithScope(const Name: String; RIP: UInt64;
                                                   out VarInfo: TVariableInfo): Boolean;
 var
-  ScopeID: Cardinal;
+  ScopeID: UInt32;
   Locals: TLocalVariableArray;
-  I, J: Integer;
+  I, J: Int;
   LocalVar: TLocalVariableInfo;
   SearchName: String;
   DemangledName: String;
   FuncScope: PFunctionScope;
-  CurDeclIndex: Word;
+  CurDeclIndex: UInt16;
 begin
   Result := False;
 
@@ -1552,7 +1603,7 @@ end;
 
 function TOPDFReaderAdapter.GetGlobalVariables: TStringArray;
 var
-  I: Integer;
+  I: Int;
   PVar: PVariableInfo;
 begin
   SetLength(Result, FVariables.Count);
@@ -1592,9 +1643,9 @@ begin
 end;
 
 function TOPDFReaderAdapter.FindAddressByLine(const FileName: String;
-  LineNum: Cardinal; out Address: QWord): Boolean;
+  LineNum: UInt32; out Address: UInt64): Boolean;
 var
-  I: Integer;
+  I: Int;
   Entry: PLineInfo;
   NormalizedFile, NormalizedEntry: String;
 begin
@@ -1621,18 +1672,18 @@ begin
   end;
 end;
 
-function TOPDFReaderAdapter.FindLineByAddress(Address: QWord;
+function TOPDFReaderAdapter.FindLineByAddress(Address: UInt64;
   out LineInfo: TLineInfo): Boolean;
 var
-  I: Integer;
+  I: Int;
   Entry: PLineInfo;
   BestEntry: PLineInfo;
-  BestDistance: QWord;
-  Distance: QWord;
+  BestDistance: UInt64;
+  Distance: UInt64;
 begin
   Result := False;
   BestEntry := nil;
-  BestDistance := High(QWord);
+  BestDistance := High(UInt64);
 
   if not FLoaded then
     Exit;
@@ -1667,7 +1718,7 @@ end;
 
 function TOPDFReaderAdapter.GetFileLineEntries(const FileName: String): TLineInfoArray;
 var
-  I, Count: Integer;
+  I, Count: Int;
   Entry: PLineInfo;
   NormalizedFile, NormalizedEntry: String;
 begin
@@ -1709,11 +1760,11 @@ begin
 end;
 
 { Find function scope containing a given RIP (instruction pointer) }
-function TOPDFReaderAdapter.GetCurrentFunctionScope(RIP: QWord): Cardinal;
+function TOPDFReaderAdapter.GetCurrentFunctionScope(RIP: UInt64): UInt32;
 var
-  I: Integer;
+  I: Int;
   FuncScope: PFunctionScope;
-  BestSize, CurSize: QWord;
+  BestSize, CurSize: UInt64;
 begin
   Result := 0;
 
@@ -1723,7 +1774,7 @@ begin
   { Search for the most specific (smallest) function scope containing RIP.
     When nested functions exist, the parent scope has a wider [LowPC, HighPC)
     range that also contains the child's code. We need the innermost scope. }
-  BestSize := High(QWord);
+  BestSize := High(UInt64);
   for I := 0 to FFunctionScopes.Count - 1 do
   begin
     FuncScope := PFunctionScope(FFunctionScopes[I]);
@@ -1740,10 +1791,10 @@ begin
 end;
 
 { Find all local variables in a given scope }
-function TOPDFReaderAdapter.FindLocalVariablesInScope(ScopeID: Cardinal): TLocalVariableArray;
+function TOPDFReaderAdapter.FindLocalVariablesInScope(ScopeID: UInt32): TLocalVariableArray;
 var
-  LocalList: TFPList;
-  I: Integer;
+  LocalList: TLocalVariableList;
+  I: Int;
 begin
   SetLength(Result, 0);
 
@@ -1751,7 +1802,7 @@ begin
     Exit;
 
   { Get list of locals for this scope }
-  LocalList := TFPList(FLocalVariables.Find(IntToStr(ScopeID)));
+  LocalList := FLocalVariables.Find(IntToStr(ScopeID));
   if not Assigned(LocalList) then
     Exit;
 
@@ -1762,11 +1813,11 @@ begin
 end;
 
 { Return immediate local variables and parameters of the current function }
-function TOPDFReaderAdapter.GetScopeLocals(RIP: QWord): TVariableInfoArray;
+function TOPDFReaderAdapter.GetScopeLocals(RIP: UInt64): TVariableInfoArray;
 var
-  ScopeID: Cardinal;
+  ScopeID: UInt32;
   Locals: TLocalVariableArray;
-  I: Integer;
+  I: Int;
   FuncScope: PFunctionScope;
   PType: PTypeInfo;
 begin
@@ -1831,13 +1882,13 @@ end;
   Top-level procedures have DeclIndex equal to their position in the unit's
   SymList (typically a larger value). This heuristic filters candidates by
   comparing DeclIndex values. }
-function TOPDFReaderAdapter.GetScopeLocalsWithParents(RIP: QWord): TVariableInfoArray;
+function TOPDFReaderAdapter.GetScopeLocalsWithParents(RIP: UInt64): TVariableInfoArray;
 var
-  ScopeID: Cardinal;
+  ScopeID: UInt32;
   Locals: TLocalVariableArray;
   FuncScope, CurScope: PFunctionScope;
-  I, J, Count: Integer;
-  CurDeclIndex: Word;
+  I, J, Count: Int;
+  CurDeclIndex: UInt16;
 begin
   { Start with the immediate locals }
   Result := GetScopeLocals(RIP);
@@ -1902,9 +1953,9 @@ begin
 end;
 
 { Find function by address }
-function TOPDFReaderAdapter.FindFunctionByAddress(Address: QWord; out FuncInfo: TFunctionInfo): Boolean;
+function TOPDFReaderAdapter.FindFunctionByAddress(Address: UInt64; out FuncInfo: TFunctionInfo): Boolean;
 var
-  I: Integer;
+  I: Int;
   FuncScope: PFunctionScope;
 begin
   Result := False;
@@ -1923,7 +1974,7 @@ begin
     begin
       FuncInfo.Name := FuncScope^.Name;
       { Strip FPC's leading '$' from internal names (e.g. '$main' -> 'main') }
-      if (Length(FuncInfo.Name) > 1) and (FuncInfo.Name[1] = '$') then
+      if (Length(FuncInfo.Name) > 1) and (FuncInfo.Name[0] = Ord('$')) then
         FuncInfo.Name := Copy(FuncInfo.Name, 2, Length(FuncInfo.Name) - 1);
       FuncInfo.LowPC := FuncScope^.LowPC;
       FuncInfo.HighPC := FuncScope^.HighPC;
@@ -1937,7 +1988,7 @@ end;
 function TOPDFReaderAdapter.FindFunctionByName(const Name: String;
   out FuncInfo: TFunctionInfo): Boolean;
 var
-  I: Integer;
+  I: Int;
   FuncScope: PFunctionScope;
 begin
   Result := False;
@@ -1996,7 +2047,7 @@ function TOPDFReaderAdapter.FindTypeByName(const Name: String;
   out TypeInfo: TTypeInfo): Boolean;
 var
   PType: PTypeInfo;
-  I: Integer;
+  I: Int;
   SearchName: String;
 begin
   Result := False;
@@ -2017,13 +2068,13 @@ begin
   end;
 end;
 
-procedure TOPDFReaderAdapter.SetSlide(ASlide: QWord);
+procedure TOPDFReaderAdapter.SetSlide(ASlide: UInt64);
 var
-  I: Integer;
+  I: Int;
   PLine: PLineInfo;
   PScope: PFunctionScope;
   PVar: PVariableInfo;
-  Delta: QWord;
+  Delta: UInt64;
   HK: TRuntimeHelperKind;
 begin
   if ASlide = FSlide then
@@ -2077,13 +2128,13 @@ begin
       FRuntimeHelperAddr[HK] := FRuntimeHelperAddr[HK] + Delta;
 end;
 
-function TOPDFReaderAdapter.FindUnwindEntry(Address: QWord;
+function TOPDFReaderAdapter.FindUnwindEntry(Address: UInt64;
   out Entry: TUnwindEntry): Boolean;
 var
-  I, J: Integer;
+  I, J: Int;
   PUnwind: PUnwindInfoEntry;
-  Offset: Cardinal;
-  BestIdx: Integer;
+  Offset: UInt32;
+  BestIdx: Int;
   Rule: TUnwindRule;
 begin
   Result := False;
@@ -2097,13 +2148,13 @@ begin
       if Length(PUnwind^.Rules) = 0 then
         Exit;
 
-      Offset := Cardinal(Address - PUnwind^.LowPC);
+      Offset := UInt32(Address - PUnwind^.LowPC);
 
       { Initialise with defaults (classic frame pointer convention) }
       Entry.CFARegister := 0;     { RBP }
       Entry.CFAOffset := 16;      { CFA = RBP + 16 }
-      Entry.RetAddrOffset := -SmallInt(FHeader.PointerSize);
-      Entry.SavedBPOffset := -SmallInt(FHeader.PointerSize * 2);
+      Entry.RetAddrOffset := -Int16(FHeader.PointerSize);
+      Entry.SavedBPOffset := -Int16(FHeader.PointerSize * 2);
 
       { Apply all rules whose CodeOffset <= current offset }
       for J := 0 to High(PUnwind^.Rules) do
@@ -2138,7 +2189,7 @@ begin
 end;
 
 function TOPDFReaderAdapter.FindRuntimeHelper(Kind: TRuntimeHelperKind;
-  out Address: QWord): Boolean;
+  out Address: UInt64): Boolean;
 begin
   Address := 0;
   Result := FLoaded and FRuntimeHelperSet[Kind];

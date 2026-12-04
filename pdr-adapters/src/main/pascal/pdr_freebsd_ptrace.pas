@@ -21,7 +21,7 @@ interface
 {$IFDEF FREEBSD}
 
 uses
-  SysUtils, BaseUnix, Unix, pdr_ports;
+  SysUtils, StrUtils, pdr_posix, pdr_ports;
 
 type
   TBreakpointInfo = record
@@ -280,7 +280,7 @@ begin
   for I := 0 to 3 do
     FWatchSlots[I].Active := False;
 
-  FillChar(SigAct, SizeOf(SigAct), 0);
+  FillByte(SigAct, SizeOf(SigAct), 0);
   SigAct.sa_handler := SigActionHandler(@HandleSIGINT);
   SigAct.sa_flags := SA_RESTART;
   FpSigAction(SIGINT, @SigAct, @OldAct);
@@ -355,7 +355,7 @@ begin
 
   if ChildPID = -1 then
   begin
-    WriteLn(StdErr, '[ERROR] Failed to fork: ', SysErrorMessage(fpgeterrno));
+    WriteLn(StdErr, '[ERROR] Failed to fork: ', SysErrorMessage(FpGetErrno()));
     Exit;
   end;
 
@@ -391,7 +391,7 @@ begin
 
     FpExecV(PChar(BinaryPath), @Args[0]);
 
-    WriteLn(StdErr, '[ERROR] Child: Failed to exec: ', SysErrorMessage(fpgeterrno));
+    WriteLn(StdErr, '[ERROR] Child: Failed to exec: ', SysErrorMessage(FpGetErrno()));
     fpExit(1);
   end
   else
@@ -404,7 +404,7 @@ begin
     if FpWaitPid(ChildPID, @Status, 0) = -1 then
     begin
       gWaitingPID := -1;
-      WriteLn(StdErr, '[ERROR] Failed to wait for child process: ', SysErrorMessage(fpgeterrno));
+      WriteLn(StdErr, '[ERROR] Failed to wait for child process: ', SysErrorMessage(FpGetErrno()));
       Exit;
     end;
     gWaitingPID := -1;
@@ -450,7 +450,7 @@ begin
 
   if FpWaitPid(FPID, @Status, 0) = -1 then
   begin
-    WriteLn(StdErr, '[ERROR] Failed to wait for process: ', SysErrorMessage(fpgeterrno));
+    WriteLn(StdErr, '[ERROR] Failed to wait for process: ', SysErrorMessage(FpGetErrno()));
     ptrace(PT_DETACH, FPID, nil, 0);
     FPID := -1;
     Exit;
@@ -613,7 +613,7 @@ begin
     gWaitingPID := -1;
     if WaitResult = -1 then
     begin
-      WriteLn(StdErr, '[ERROR] Failed to wait for process: ', SysErrorMessage(fpgeterrno));
+      WriteLn(StdErr, '[ERROR] Failed to wait for process: ', SysErrorMessage(FpGetErrno()));
       Exit;
     end;
 
@@ -748,7 +748,7 @@ begin
       gWaitingPID := -1;
       if WaitResult = -1 then
       begin
-        WriteLn(StdErr, '[ERROR] Failed to wait for step: ', SysErrorMessage(fpgeterrno));
+        WriteLn(StdErr, '[ERROR] Failed to wait for step: ', SysErrorMessage(FpGetErrno()));
         Exit;
       end;
     end;
@@ -843,7 +843,7 @@ begin
   if Size = 0 then
     Exit(True);
 
-  FillChar(IO, SizeOf(IO), 0);
+  FillByte(IO, SizeOf(IO), 0);
   IO.piod_op := PIOD_READ_D;
   IO.piod_offs := Pointer(PtrUInt(Address));
   IO.piod_addr := @Buffer;
@@ -882,7 +882,7 @@ begin
   if Size = 0 then
     Exit(True);
 
-  FillChar(IO, SizeOf(IO), 0);
+  FillByte(IO, SizeOf(IO), 0);
   IO.piod_op := PIOD_WRITE_D;
   IO.piod_offs := Pointer(PtrUInt(Address));
   IO.piod_addr := @Buffer;
@@ -963,7 +963,7 @@ begin
     Exit;
   end;
 
-  FillChar(FreeBSDRegs, SizeOf(FreeBSDRegs), 0);
+  FillByte(FreeBSDRegs, SizeOf(FreeBSDRegs), 0);
 
   { FreeBSD PT_GETREGS: addr is ignored, data points to struct reg }
   if ptrace(PT_GETREGS, FPID, @FreeBSDRegs, 0) = -1 then
@@ -1021,7 +1021,7 @@ begin
     Exit;
   end;
 
-  FillChar(FreeBSDRegs, SizeOf(FreeBSDRegs), 0);
+  FillByte(FreeBSDRegs, SizeOf(FreeBSDRegs), 0);
 
   { Get current registers first to preserve segment registers etc. }
   if ptrace(PT_GETREGS, FPID, @FreeBSDRegs, 0) = -1 then
@@ -1349,7 +1349,7 @@ begin
     FCommandLineArgs[I] := Args[I];
 
   if Length(Args) > 0 then
-    WriteLn(StdErr, '[INFO] Set command-line arguments: ', String.Join(' ', Args));
+    WriteLn(StdErr, '[INFO] Set command-line arguments: ', JoinStr(' ', Args));
 
   Result := True;
 end;
@@ -1361,7 +1361,7 @@ var
   DBregs: TFreeBSDDBregs;
 begin
   Result := 0;
-  FillChar(DBregs, SizeOf(DBregs), 0);
+  FillByte(DBregs, SizeOf(DBregs), 0);
   if ptrace(PT_GETDBREGS, FPID, @DBregs, 0) = -1 then
     Exit;
   {$IFDEF CPUX86_64}
@@ -1378,7 +1378,7 @@ var
   DBregs: TFreeBSDDBregs;
 begin
   Result := False;
-  FillChar(DBregs, SizeOf(DBregs), 0);
+  FillByte(DBregs, SizeOf(DBregs), 0);
   if ptrace(PT_GETDBREGS, FPID, @DBregs, 0) = -1 then
     Exit;
   {$IFDEF CPUX86_64}

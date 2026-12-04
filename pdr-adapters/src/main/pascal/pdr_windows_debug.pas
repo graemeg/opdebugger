@@ -22,7 +22,7 @@ interface
 {$IFDEF WINDOWS}
 
 uses
-  SysUtils, Windows, pdr_ports;
+  SysUtils, StrUtils, Windows, pdr_ports;
 
 type
   TBreakpointInfo = record
@@ -239,7 +239,7 @@ var
   I: Integer;
 begin
   inherited Create;
-  FillChar(FProcessInfo, SizeOf(FProcessInfo), 0);
+  FillByte(FProcessInfo, SizeOf(FProcessInfo), 0);
   FAttached := False;
   FLastBreakpointAddr := 0;
   FLastBreakpointRBP := 0;
@@ -283,9 +283,9 @@ begin
   if gVerbose then
     WriteLn(StdErr, '[INFO] Launching program: ', BinaryPath);
 
-  FillChar(StartupInfo, SizeOf(StartupInfo), 0);
+  FillByte(StartupInfo, SizeOf(StartupInfo), 0);
   StartupInfo.cb := SizeOf(StartupInfo);
-  FillChar(FProcessInfo, SizeOf(FProcessInfo), 0);
+  FillByte(FProcessInfo, SizeOf(FProcessInfo), 0);
 
   CommandLine := '"' + BinaryPath + '"';
   for I := 0 to High(FCommandLineArgs) do
@@ -490,7 +490,7 @@ begin
         else if ExCode = STATUS_SINGLE_STEP then
         begin
           { Check if it was a watchpoint (DR6) }
-          FillChar(Ctx, SizeOf(Ctx), 0);
+          FillByte(Ctx, SizeOf(Ctx), 0);
           Ctx.ContextFlags := CONTEXT_DEBUG_REGISTERS_FLAG;
           if GetThreadContext(FMainThreadHandle, Ctx) then
           begin
@@ -584,7 +584,7 @@ begin
   end;
 
   { Set the trap flag (TF) in EFLAGS to trigger single-step }
-  FillChar(Ctx, SizeOf(Ctx), 0);
+  FillByte(Ctx, SizeOf(Ctx), 0);
   Ctx.ContextFlags := CONTEXT_FULL_FLAG;
   if not GetThreadContext(FMainThreadHandle, Ctx) then
   begin
@@ -737,7 +737,7 @@ begin
     Exit;
   end;
 
-  FillChar(Ctx, SizeOf(Ctx), 0);
+  FillByte(Ctx, SizeOf(Ctx), 0);
   Ctx.ContextFlags := CONTEXT_FULL_FLAG;
 
   if not GetThreadContext(FMainThreadHandle, Ctx) then
@@ -795,7 +795,7 @@ begin
     Exit;
   end;
 
-  FillChar(Ctx, SizeOf(Ctx), 0);
+  FillByte(Ctx, SizeOf(Ctx), 0);
   Ctx.ContextFlags := CONTEXT_FULL_FLAG;
 
   if not GetThreadContext(FMainThreadHandle, Ctx) then
@@ -913,7 +913,7 @@ begin
   end;
 
   { Set trap flag for single-step }
-  FillChar(Ctx, SizeOf(Ctx), 0);
+  FillByte(Ctx, SizeOf(Ctx), 0);
   Ctx.ContextFlags := CONTEXT_FULL_FLAG;
   GetThreadContext(ThreadHandle, Ctx);
   Ctx.EFlags := Ctx.EFlags or TRAP_FLAG;
@@ -1102,7 +1102,7 @@ begin
     FCommandLineArgs[I] := Args[I];
 
   if Length(Args) > 0 then
-    WriteLn(StdErr, '[INFO] Set command-line arguments: ', String.Join(' ', Args));
+    WriteLn(StdErr, '[INFO] Set command-line arguments: ', JoinStr(' ', Args));
 
   Result := True;
 end;
@@ -1116,7 +1116,7 @@ var
   DR7: QWord;
   CondCode, LenCode: QWord;
 begin
-  FillChar(Ctx, SizeOf(Ctx), 0);
+  FillByte(Ctx, SizeOf(Ctx), 0);
   Ctx.ContextFlags := CONTEXT_DEBUG_REGISTERS_FLAG;
 
   if not GetThreadContext(ThreadHandle, Ctx) then
@@ -1354,7 +1354,7 @@ begin
     begin
       ContinueDebugEvent(FProcessID, DebugEvent.dwThreadId, DBG_CONTINUE);
       Inc(Iterations);
-      System.Resume;
+      Continue;
     end;
 
     if DebugEvent.Exception.ExceptionRecord.ExceptionCode <> STATUS_BREAKPOINT then
@@ -1362,7 +1362,7 @@ begin
       ContinueDebugEvent(FProcessID, DebugEvent.dwThreadId,
                          DBG_EXCEPTION_NOT_HANDLED);
       Inc(Iterations);
-      System.Resume;
+      Continue;
     end;
 
     if not GetRegisters(RetRegs) then
