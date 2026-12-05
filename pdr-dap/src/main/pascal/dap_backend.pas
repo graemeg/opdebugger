@@ -12,9 +12,6 @@
 }
 unit dap_backend;
 
-{$mode objfpc}{$H+}
-{$interfaces corba}
-
 interface
 
 uses
@@ -27,13 +24,13 @@ type
     Reason: TStopReason;
     { Exception class and message, for srException. }
     Text: String;
-    ExitCode: Integer;
+    ExitCode: Int;
   end;
 
   TBreakpointResult = record
-    Handle: Integer;
+    Handle: Int;
     Verified: Boolean;
-    Line: Integer;
+    Line: Int;
     Message: String;
   end;
 
@@ -41,16 +38,16 @@ type
     { Load AProgram and start it, paused at its entry point. }
     function Launch(const AProgram: String; const AArgs: array of String; const ACwd: String;
       out AError: String): Boolean;
-    function SetBreakpoint(const APath: String; ALine: Integer; const ACondition: String): TBreakpointResult;
-    procedure ClearBreakpoint(AHandle: Integer);
+    function SetBreakpoint(const APath: String; ALine: Int; const ACondition: String): TBreakpointResult;
+    procedure ClearBreakpoint(AHandle: Int);
     function Resume: TStopInfo;
     function StepOver: TStopInfo;
     function StepIn: TStopInfo;
     function StepOut: TStopInfo;
     function Frames: TStackFrameArray;
-    function Locals(AFrame: Integer): TVariableValueArray;
+    function Locals(AFrame: Int): TVariableValueArray;
     function Globals: TVariableValueArray;
-    function Evaluate(AFrame: Integer; const AExpr: String): TVariableValue;
+    function Evaluate(AFrame: Int; const AExpr: String): TVariableValue;
     procedure Terminate;
     { Interrupt the running program; the blocked Resume or step returns
       srPause.  Called on another thread while Resume or a step runs. }
@@ -59,11 +56,11 @@ type
     procedure SetCatchExceptions(ACatch: Boolean);
   end;
 
-function StopInfo(AReason: TStopReason; const AText: String = ''; AExitCode: Integer = 0): TStopInfo;
+function StopInfo(AReason: TStopReason; const AText: String = ''; AExitCode: Int = 0): TStopInfo;
 
 implementation
 
-function StopInfo(AReason: TStopReason; const AText: String; AExitCode: Integer): TStopInfo;
+function StopInfo(AReason: TStopReason; const AText: String; AExitCode: Int): TStopInfo;
 begin
   Result.Reason := AReason;
   Result.Text := AText;

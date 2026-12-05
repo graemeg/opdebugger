@@ -12,34 +12,32 @@
 }
 program test_dap;
 
-{$mode objfpc}{$H+}
-{$interfaces corba}
-
 uses
-  Classes, SysUtils, fpjson, jsonparser, pdr_ports, dap_wire, dap_backend, dap_session;
+  Classes, SysUtils, Streams, Json.Types, Json.Reader, pdr_ports, dap_wire, dap_backend,
+  dap_session;
 
 type
   TFakeBackend = class(IDebugBackend)
   public
     Log: TStringList;
     Stops: array of TStopInfo;
-    NextStop: Integer;
+    NextStop: Int;
     LaunchFails: Boolean;
-    NextHandle: Integer;
+    NextHandle: Int;
     constructor Create;
     destructor Destroy; override;
     function Launch(const AProgram: String; const AArgs: array of String; const ACwd: String;
       out AError: String): Boolean;
-    function SetBreakpoint(const APath: String; ALine: Integer; const ACondition: String): TBreakpointResult;
-    procedure ClearBreakpoint(AHandle: Integer);
+    function SetBreakpoint(const APath: String; ALine: Int; const ACondition: String): TBreakpointResult;
+    procedure ClearBreakpoint(AHandle: Int);
     function Resume: TStopInfo;
     function StepOver: TStopInfo;
     function StepIn: TStopInfo;
     function StepOut: TStopInfo;
     function Frames: TStackFrameArray;
-    function Locals(AFrame: Integer): TVariableValueArray;
+    function Locals(AFrame: Int): TVariableValueArray;
     function Globals: TVariableValueArray;
-    function Evaluate(AFrame: Integer; const AExpr: String): TVariableValue;
+    function Evaluate(AFrame: Int; const AExpr: String): TVariableValue;
     procedure Terminate;
     procedure Pause;
     procedure SetCatchExceptions(ACatch: Boolean);
@@ -52,12 +50,12 @@ type
     constructor Create;
     destructor Destroy; override;
     procedure Send(const AJson: String);
-    function Message(I: Integer): TJSONObject;
+    function Message(I: Int): TJSONObject;
     function Find(const AType, AName: String): TJSONObject;
   end;
 
 var
-  Failures, Checks: Integer;
+  Failures, Checks: Int;
 
 procedure Check(ACond: Boolean; const AWhat: String);
 begin
@@ -78,20 +76,20 @@ end;
 
 constructor TFakeBackend.Create;
 begin
-  Log := TStringList.Create;
+  Log := TStringList.Create();
   NextHandle := 1;
 end;
 
 destructor TFakeBackend.Destroy;
 begin
-  Log.Free;
-  inherited Destroy;
+  Log.Free();
+  inherited Destroy();
 end;
 
 function TFakeBackend.Launch(const AProgram: String; const AArgs: array of String; const ACwd: String;
   out AError: String): Boolean;
 var
-  I: Integer;
+  I: Int;
   S: String;
 begin
   S := 'launch ' + AProgram;
@@ -104,7 +102,7 @@ begin
   Result := not LaunchFails;
 end;
 
-function TFakeBackend.SetBreakpoint(const APath: String; ALine: Integer; const ACondition: String): TBreakpointResult;
+function TFakeBackend.SetBreakpoint(const APath: String; ALine: Int; const ACondition: String): TBreakpointResult;
 begin
   Log.Add(Format('break %s:%d %s', [ExtractFileName(APath), ALine, ACondition]));
   Result.Line := ALine;
@@ -116,7 +114,7 @@ begin
   Inc(NextHandle);
 end;
 
-procedure TFakeBackend.ClearBreakpoint(AHandle: Integer);
+procedure TFakeBackend.ClearBreakpoint(AHandle: Int);
 begin
   Log.Add('clear ' + IntToStr(AHandle));
 end;
@@ -135,25 +133,25 @@ end;
 function TFakeBackend.Resume: TStopInfo;
 begin
   Log.Add('resume');
-  Result := Take;
+  Result := Take();
 end;
 
 function TFakeBackend.StepOver: TStopInfo;
 begin
   Log.Add('over');
-  Result := Take;
+  Result := Take();
 end;
 
 function TFakeBackend.StepIn: TStopInfo;
 begin
   Log.Add('in');
-  Result := Take;
+  Result := Take();
 end;
 
 function TFakeBackend.StepOut: TStopInfo;
 begin
   Log.Add('out');
-  Result := Take;
+  Result := Take();
 end;
 
 function TFakeBackend.Frames: TStackFrameArray;
@@ -175,7 +173,7 @@ begin
   Result[1].HasLine := False;
 end;
 
-function TFakeBackend.Locals(AFrame: Integer): TVariableValueArray;
+function TFakeBackend.Locals(AFrame: Int): TVariableValueArray;
 begin
   Log.Add('locals ' + IntToStr(AFrame));
   SetLength(Result, 2);
@@ -201,7 +199,7 @@ begin
   Result[0].IsValid := True;
 end;
 
-function TFakeBackend.Evaluate(AFrame: Integer; const AExpr: String): TVariableValue;
+function TFakeBackend.Evaluate(AFrame: Int; const AExpr: String): TVariableValue;
 begin
   Log.Add(Format('eval %d %s', [AFrame, AExpr]));
   Result.Name := AExpr;
@@ -229,13 +227,13 @@ end;
 
 constructor TCapture.Create;
 begin
-  Messages := TStringList.Create;
+  Messages := TStringList.Create();
 end;
 
 destructor TCapture.Destroy;
 begin
-  Messages.Free;
-  inherited Destroy;
+  Messages.Free();
+  inherited Destroy();
 end;
 
 procedure TCapture.Send(const AJson: String);
@@ -243,15 +241,26 @@ begin
   Messages.Add(AJson);
 end;
 
-function TCapture.Message(I: Integer): TJSONObject;
+function TCapture.Message(I: Int): TJSONObject;
 begin
   Result := TJSONObject(GetJSON(Messages[I]));
+end;
+
+{ AName's string value in AObj; empty when it is absent or not a string. }
+function StrMember(AObj: TJSONObject; const AName: string): string;
+var
+  D: TJSONData;
+begin
+  Result := '';
+  D := AObj.Find(AName);
+  if (D <> nil) and (D.JSONType = jtString) then
+    Result := D.AsString;
 end;
 
 { The last message of AType ('response' or 'event') named AName. }
 function TCapture.Find(const AType, AName: String): TJSONObject;
 var
-  I: Integer;
+  I: Int;
   M: TJSONObject;
   Key: String;
 begin
@@ -259,9 +268,9 @@ begin
   for I := Messages.Count - 1 downto 0 do
   begin
     M := Message(I);
-    if (M.Get('type', '') = AType) and (M.Get(Key, '') = AName) then
+    if (StrMember(M, 'type') = AType) and (StrMember(M, Key) = AName) then
       Exit(M);
-    M.Free;
+    M.Free();
   end;
   Result := nil;
 end;
@@ -269,7 +278,7 @@ end;
 { Helpers }
 
 var
-  Seq: Integer = 0;
+  Seq: Int = 0;
 
 function Req(const ACommand, AArgs: String): String;
 begin
@@ -282,8 +291,8 @@ end;
 
 procedure NewSession(out B: TFakeBackend; out C: TCapture; out S: TDapSession);
 begin
-  B := TFakeBackend.Create;
-  C := TCapture.Create;
+  B := TFakeBackend.Create();
+  C := TCapture.Create();
   S := TDapSession.Create(B, @C.Send);
 end;
 
@@ -297,36 +306,29 @@ end;
 
 procedure TestFraming;
 var
-  M: TMemoryStream;
-  Body: String;
+  W: TMemoryOutputStream;
+  R: TMemoryInputStream;
+  Body: string;
 begin
-  M := TMemoryStream.Create;
-  try
-    WriteDapMessage(M, '{"a":1}');
-    WriteDapMessage(M, '{"b":"é"}');
-    M.Position := 0;
-    Check(ReadDapMessage(M, Body), 'framing: first message');
-    CheckEquals('{"a":1}', Body, 'framing: first body');
-    Check(ReadDapMessage(M, Body), 'framing: second message');
-    CheckEquals('{"b":"é"}', Body, 'framing: UTF-8 body by byte length');
-    Check(not ReadDapMessage(M, Body), 'framing: end of stream');
-  finally
-    M.Free;
-  end;
+  W := TMemoryOutputStream.Create();
+  WriteDapMessage(W, '{"a":1}');
+  WriteDapMessage(W, '{"b":"' + #233 + '"}');
+  R := TMemoryInputStream.Create(W.ToString());
+  Check(ReadDapMessage(R, Body), 'framing: first message');
+  CheckEquals('{"a":1}', Body, 'framing: first body');
+  Check(ReadDapMessage(R, Body), 'framing: second message');
+  CheckEquals('{"b":"' + #233 + '"}', Body, 'framing: UTF-8 body by byte length');
+  Check(not ReadDapMessage(R, Body), 'framing: end of stream');
 end;
 
 procedure TestFramingIgnoresOtherHeaders;
 var
-  M: TStringStream;
-  Body: String;
+  R: TMemoryInputStream;
+  Body: string;
 begin
-  M := TStringStream.Create('Content-Type: x' + #13#10 + 'Content-Length: 2' + #13#10#13#10 + '{}');
-  try
-    Check(ReadDapMessage(M, Body), 'headers: read');
-    CheckEquals('{}', Body, 'headers: body');
-  finally
-    M.Free;
-  end;
+  R := TMemoryInputStream.Create('Content-Type: x' + #13#10 + 'Content-Length: 2' + #13#10#13#10 + '{}');
+  Check(ReadDapMessage(R, Body), 'headers: read');
+  CheckEquals('{}', Body, 'headers: body');
 end;
 
 procedure TestLaunchHandshake;
@@ -531,7 +533,7 @@ var
   B: TFakeBackend;
   C: TCapture;
   S: TDapSession;
-  I: Integer;
+  I: Int;
   M: TJSONObject;
 begin
   NewSession(B, C, S);
@@ -540,7 +542,7 @@ begin
   begin
     M := C.Message(I);
     Check(M.Integers['seq'] = I + 1, 'outgoing seq ' + IntToStr(I + 1));
-    M.Free;
+    M.Free();
   end;
   M := C.Find('response', 'launch');
   Check(M.Integers['request_seq'] > 0, 'request_seq echoed');
@@ -595,18 +597,18 @@ end;
 begin
   Failures := 0;
   Checks := 0;
-  TestFraming;
-  TestFramingIgnoresOtherHeaders;
-  TestLaunchHandshake;
-  TestStopOnEntry;
-  TestLaunchFailure;
-  TestBreakpointsReplacedPerFile;
-  TestStopsAndSteps;
-  TestStackScopesVariablesEvaluate;
-  TestDisconnectAndUnknown;
-  TestSequenceNumbers;
-  TestExceptionFilters;
-  TestPause;
+  TestFraming();
+  TestFramingIgnoresOtherHeaders();
+  TestLaunchHandshake();
+  TestStopOnEntry();
+  TestLaunchFailure();
+  TestBreakpointsReplacedPerFile();
+  TestStopsAndSteps();
+  TestStackScopesVariablesEvaluate();
+  TestDisconnectAndUnknown();
+  TestSequenceNumbers();
+  TestExceptionFilters();
+  TestPause();
   WriteLn(Checks - Failures, '/', Checks, ' checks passed');
   if Failures > 0 then
     Halt(1);

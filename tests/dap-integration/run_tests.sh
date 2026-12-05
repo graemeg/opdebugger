@@ -3,7 +3,7 @@
 # pdr-dap end-to-end tests: build Blaise programs with OPDF debug
 # information and drive pdr-dap over the Debug Adapter Protocol.
 #
-#   BLAISE=<blaise> tests/dap-integration/run_tests.sh
+#   BLAISE=<blaise> [PDR_DAP=<pdr-dap>] tests/dap-integration/run_tests.sh
 #
 # Needs python3 (the DAP client) and a built pdr-dap (pasbuild compile).
 
@@ -14,7 +14,7 @@ PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 BLAISE_ROOT="${BLAISE_ROOT:-/nas/data/devel/new-pascal-compiler}"
 BLAISE="${BLAISE:-$BLAISE_ROOT/compiler/target/blaise}"
 STDLIB_UNITS="$BLAISE_ROOT/stdlib/src/main/pascal"
-ADAPTER="$PROJECT_ROOT/pdr-dap/target/pdr-dap"
+ADAPTER="${PDR_DAP:-$PROJECT_ROOT/pdr-dap/target/pdr-dap}"
 SOURCE="$PROJECT_ROOT/tests/integration-blaise/test_11_callstack.pas"
 WORK="$SCRIPT_DIR/target"
 

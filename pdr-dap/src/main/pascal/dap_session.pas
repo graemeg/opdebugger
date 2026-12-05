@@ -19,13 +19,11 @@
 }
 unit dap_session;
 
-{$mode objfpc}{$H+}
-{$interfaces corba}
-
 interface
 
 uses
-  Classes, SysUtils, SyncObjs, fpjson, jsonparser, pdr_ports, dap_backend;
+  Classes, SysUtils, Generics.Collections, Json.Types, Json.Reader, pdr_ports,
+  dap_backend;
 
 type
   TDapSend = procedure(const AJson: String) of object;
@@ -34,12 +32,12 @@ type
   private
     FBackend: IDebugBackend;
     FSend: TDapSend;
-    FSeq: Integer;
+    FSeq: Int;
     FStopOnEntry: Boolean;
     FLaunched: Boolean;
     FFinished: Boolean;
     { Breakpoint handles per source path, replaced by each setBreakpoints. }
-    FBreakpoints: TStringList;
+    FBreakpoints: TDictionary<string, TList<Int>>;
     FLock: TCriticalSection;
     procedure Send(AMessage: TJSONObject);
     procedure Respond(ARequest: TJSONObject; ABody: TJSONObject);
@@ -89,7 +87,7 @@ begin
     Result := nil;
 end;
 
-function Str(O: TJSONObject; const AName: String): String;
+function JStr(O: TJSONObject; const AName: String): String;
 var
   D: TJSONData;
 begin
@@ -101,7 +99,7 @@ begin
     Result := D.AsString;
 end;
 
-function Int(O: TJSONObject; const AName: String; ADefault: Integer): Integer;
+function JInt(O: TJSONObject; const AName: String; ADefault: Int): Int;
 var
   D: TJSONData;
 begin
@@ -110,10 +108,10 @@ begin
     Exit;
   D := O.Find(AName);
   if (D <> nil) and (D.JSONType = jtNumber) then
-    Result := D.AsInteger;
+    Result := D.AsInt64;
 end;
 
-function Bool(O: TJSONObject; const AName: String): Boolean;
+function JBool(O: TJSONObject; const AName: String): Boolean;
 var
   D: TJSONData;
 begin
@@ -127,32 +125,31 @@ end;
 
 constructor TDapSession.Create(ABackend: IDebugBackend; ASend: TDapSend);
 begin
-  inherited Create;
+  inherited Create();
   FBackend := ABackend;
   FSend := ASend;
-  FBreakpoints := TStringList.Create;
-  FBreakpoints.OwnsObjects := True;
-  FLock := TCriticalSection.Create;
+  FBreakpoints := TDictionary<string, TList<Int>>.Create();
+  FLock := TCriticalSection.Create();
 end;
 
 destructor TDapSession.Destroy;
 begin
-  FBreakpoints.Free;
-  FLock.Free;
-  inherited Destroy;
+  FBreakpoints.Free();
+  FLock.Free();
+  inherited Destroy();
 end;
 
 procedure TDapSession.Send(AMessage: TJSONObject);
 begin
   { The reader thread answers pause while the main thread may be sending. }
-  FLock.Enter;
+  FLock.Enter();
   try
     Inc(FSeq);
     AMessage.Add('seq', FSeq);
-    FSend(AMessage.AsJSON);
+    FSend(AMessage.AsJSON());
   finally
-    FLock.Leave;
-    AMessage.Free;
+    FLock.Leave();
+    AMessage.Free();
   end;
 end;
 
@@ -160,11 +157,11 @@ procedure TDapSession.Respond(ARequest: TJSONObject; ABody: TJSONObject);
 var
   M: TJSONObject;
 begin
-  M := TJSONObject.Create;
+  M := TJSONObject.Create();
   M.Add('type', 'response');
-  M.Add('request_seq', Int(ARequest, 'seq', 0));
+  M.Add('request_seq', JInt(ARequest, 'seq', 0));
   M.Add('success', True);
-  M.Add('command', Str(ARequest, 'command'));
+  M.Add('command', JStr(ARequest, 'command'));
   if ABody <> nil then
     M.Add('body', ABody);
   Send(M);
@@ -174,11 +171,11 @@ procedure TDapSession.Fail(ARequest: TJSONObject; const AMessage: String);
 var
   M: TJSONObject;
 begin
-  M := TJSONObject.Create;
+  M := TJSONObject.Create();
   M.Add('type', 'response');
-  M.Add('request_seq', Int(ARequest, 'seq', 0));
+  M.Add('request_seq', JInt(ARequest, 'seq', 0));
   M.Add('success', False);
-  M.Add('command', Str(ARequest, 'command'));
+  M.Add('command', JStr(ARequest, 'command'));
   M.Add('message', AMessage);
   Send(M);
 end;
@@ -187,7 +184,7 @@ procedure TDapSession.Event(const AName: String; ABody: TJSONObject);
 var
   M: TJSONObject;
 begin
-  M := TJSONObject.Create;
+  M := TJSONObject.Create();
   M.Add('type', 'event');
   M.Add('event', AName);
   if ABody <> nil then
@@ -201,13 +198,13 @@ var
 begin
   if AStop.Reason = srExited then
   begin
-    B := TJSONObject.Create;
+    B := TJSONObject.Create();
     B.Add('exitCode', AStop.ExitCode);
     Event('exited', B);
     Event('terminated', nil);
     Exit;
   end;
-  B := TJSONObject.Create;
+  B := TJSONObject.Create();
   case AStop.Reason of
     srEntry: B.Add('reason', 'entry');
     srBreakpoint: B.Add('reason', 'breakpoint');
@@ -227,16 +224,16 @@ var
   B, F: TJSONObject;
   L: TJSONArray;
 begin
-  B := TJSONObject.Create;
+  B := TJSONObject.Create();
   B.Add('supportsConfigurationDoneRequest', True);
   B.Add('supportsConditionalBreakpoints', True);
   B.Add('supportsEvaluateForHovers', True);
   B.Add('supportsTerminateRequest', True);
-  F := TJSONObject.Create;
+  F := TJSONObject.Create();
   F.Add('filter', 'raised');
   F.Add('label', 'Raised exceptions');
   F.Add('default', True);
-  L := TJSONArray.Create;
+  L := TJSONArray.Create();
   L.Add(F);
   B.Add('exceptionBreakpointFilters', L);
   Respond(R, B);
@@ -247,11 +244,11 @@ var
   A: TJSONObject;
   D: TJSONData;
   ProgArgs: array of String;
-  I: Integer;
+  I: Int;
   Err: String;
 begin
   A := Args(R);
-  if Str(A, 'program') = '' then
+  if JStr(A, 'program') = '' then
   begin
     Fail(R, 'launch needs a "program"');
     Exit;
@@ -264,11 +261,11 @@ begin
     begin
       SetLength(ProgArgs, D.Count);
       for I := 0 to D.Count - 1 do
-        ProgArgs[I] := D.Items[I].AsString;
+        ProgArgs[I] := TJSONArray(D).Items[I].AsString;
     end;
   end;
-  FStopOnEntry := Bool(A, 'stopOnEntry');
-  if not FBackend.Launch(Str(A, 'program'), ProgArgs, Str(A, 'cwd'), Err) then
+  FStopOnEntry := JBool(A, 'stopOnEntry');
+  if not FBackend.Launch(JStr(A, 'program'), ProgArgs, JStr(A, 'cwd'), Err) then
   begin
     Fail(R, Err);
     Exit;
@@ -283,8 +280,8 @@ var
   A, Src, Bp, Out_: TJSONObject;
   D: TJSONData;
   Path: String;
-  Idx, I, H: Integer;
-  Handles: TStringList;
+  I, H: Int;
+  Handles: TList<Int>;
   Res: TBreakpointResult;
   List: TJSONArray;
   B: TJSONObject;
@@ -297,51 +294,50 @@ begin
     if (D <> nil) and (D.JSONType = jtObject) then
       Src := TJSONObject(D);
   end;
-  Path := Str(Src, 'path');
+  Path := JStr(Src, 'path');
   if Path = '' then
   begin
     Fail(R, 'setBreakpoints needs source.path');
     Exit;
   end;
   { Replace the file's breakpoints. }
-  Idx := FBreakpoints.IndexOf(Path);
-  if Idx >= 0 then
+  Handles := nil;
+  if FBreakpoints.TryGetValue(Path, Handles) then
   begin
-    Handles := TStringList(FBreakpoints.Objects[Idx]);
     for I := 0 to Handles.Count - 1 do
-      FBackend.ClearBreakpoint(StrToInt(Handles[I]));
-    Handles.Clear;
+      FBackend.ClearBreakpoint(Handles[I]);
+    Handles.Clear();
   end
   else
   begin
-    Handles := TStringList.Create;
-    FBreakpoints.AddObject(Path, Handles);
+    Handles := TList<Int>.Create();
+    FBreakpoints.Add(Path, Handles);
   end;
-  List := TJSONArray.Create;
+  List := TJSONArray.Create();
   D := nil;
   if A <> nil then
     D := A.Find('breakpoints');
   if (D <> nil) and (D.JSONType = jtArray) then
     for I := 0 to D.Count - 1 do
     begin
-      if D.Items[I].JSONType <> jtObject then
+      if TJSONArray(D).Items[I].JSONType <> jtObject then
         Continue;
-      Bp := TJSONObject(D.Items[I]);
-      Res := FBackend.SetBreakpoint(Path, Int(Bp, 'line', 0), Str(Bp, 'condition'));
-      Out_ := TJSONObject.Create;
+      Bp := TJSONObject(TJSONArray(D).Items[I]);
+      Res := FBackend.SetBreakpoint(Path, JInt(Bp, 'line', 0), JStr(Bp, 'condition'));
+      Out_ := TJSONObject.Create();
       Out_.Add('verified', Res.Verified);
       Out_.Add('line', Res.Line);
       if Res.Verified then
       begin
         H := Res.Handle;
         Out_.Add('id', H);
-        Handles.Add(IntToStr(H));
+        Handles.Add(H);
       end;
       if Res.Message <> '' then
         Out_.Add('message', Res.Message);
       List.Add(Out_);
     end;
-  B := TJSONObject.Create;
+  B := TJSONObject.Create();
   B.Add('breakpoints', List);
   Respond(R, B);
 end;
@@ -354,7 +350,7 @@ begin
   if FStopOnEntry then
     ReportStop(StopInfo(srEntry))
   else
-    ReportStop(FBackend.Resume);
+    ReportStop(FBackend.Resume());
 end;
 
 procedure TDapSession.DoThreads(R: TJSONObject);
@@ -362,12 +358,12 @@ var
   B, T: TJSONObject;
   L: TJSONArray;
 begin
-  T := TJSONObject.Create;
+  T := TJSONObject.Create();
   T.Add('id', 1);
   T.Add('name', 'main');
-  L := TJSONArray.Create;
+  L := TJSONArray.Create();
   L.Add(T);
-  B := TJSONObject.Create;
+  B := TJSONObject.Create();
   B.Add('threads', L);
   Respond(R, B);
 end;
@@ -377,18 +373,18 @@ var
   Frames: TStackFrameArray;
   L: TJSONArray;
   F, Src, B: TJSONObject;
-  I: Integer;
+  I: Int;
 begin
-  Frames := FBackend.Frames;
-  L := TJSONArray.Create;
+  Frames := FBackend.Frames();
+  L := TJSONArray.Create();
   for I := 0 to High(Frames) do
   begin
-    F := TJSONObject.Create;
+    F := TJSONObject.Create();
     F.Add('id', I);
     F.Add('name', Frames[I].FunctionName);
     if Frames[I].HasLine then
     begin
-      Src := TJSONObject.Create;
+      Src := TJSONObject.Create();
       Src.Add('name', ExtractFileName(Frames[I].FileName));
       Src.Add('path', Frames[I].FileName);
       F.Add('source', Src);
@@ -400,7 +396,7 @@ begin
     F.Add('instructionPointerReference', '0x' + IntToHex(Frames[I].Address, 16));
     L.Add(F);
   end;
-  B := TJSONObject.Create;
+  B := TJSONObject.Create();
   B.Add('stackFrames', L);
   B.Add('totalFrames', Length(Frames));
   Respond(R, B);
@@ -411,46 +407,46 @@ var
   S, B: TJSONObject;
   L: TJSONArray;
 begin
-  L := TJSONArray.Create;
-  S := TJSONObject.Create;
+  L := TJSONArray.Create();
+  S := TJSONObject.Create();
   S.Add('name', 'Arguments');
   S.Add('presentationHint', 'arguments');
-  S.Add('variablesReference', ArgumentsReference + Int(Args(R), 'frameId', 0));
+  S.Add('variablesReference', ArgumentsReference + JInt(Args(R), 'frameId', 0));
   S.Add('expensive', False);
   L.Add(S);
-  S := TJSONObject.Create;
+  S := TJSONObject.Create();
   S.Add('name', 'Locals');
   S.Add('presentationHint', 'locals');
-  S.Add('variablesReference', Int(Args(R), 'frameId', 0) + 1);
+  S.Add('variablesReference', JInt(Args(R), 'frameId', 0) + 1);
   S.Add('expensive', False);
   L.Add(S);
-  S := TJSONObject.Create;
+  S := TJSONObject.Create();
   S.Add('name', 'Globals');
   S.Add('variablesReference', GlobalsReference);
   S.Add('expensive', False);
   L.Add(S);
-  B := TJSONObject.Create;
+  B := TJSONObject.Create();
   B.Add('scopes', L);
   Respond(R, B);
 end;
 
 procedure TDapSession.DoVariables(R: TJSONObject);
 var
-  Ref, I: Integer;
+  Ref, I: Int;
   Arguments: Boolean;
   Vars: TVariableValueArray;
   L: TJSONArray;
   V, B: TJSONObject;
 begin
-  Ref := Int(Args(R), 'variablesReference', 0);
-  L := TJSONArray.Create;
+  Ref := JInt(Args(R), 'variablesReference', 0);
+  L := TJSONArray.Create();
   if Ref > 0 then
   begin
     { A frame's parameters (Arguments) and its other locals (Locals) are
       one list from the engine, split by IsParameter. }
     Arguments := Ref >= ArgumentsReference;
     if Ref = GlobalsReference then
-      Vars := FBackend.Globals
+      Vars := FBackend.Globals()
     else if Arguments then
       Vars := FBackend.Locals(Ref - ArgumentsReference)
     else
@@ -459,7 +455,7 @@ begin
     begin
       if (Ref = GlobalsReference) or (Vars[I].IsParameter = Arguments) then
       begin
-        V := TJSONObject.Create;
+        V := TJSONObject.Create();
         V.Add('name', Vars[I].Name);
         if Vars[I].IsValid then
           V.Add('value', Vars[I].Value)
@@ -471,7 +467,7 @@ begin
       end;
     end;
   end;
-  B := TJSONObject.Create;
+  B := TJSONObject.Create();
   B.Add('variables', L);
   Respond(R, B);
 end;
@@ -481,13 +477,13 @@ var
   V: TVariableValue;
   B: TJSONObject;
 begin
-  V := FBackend.Evaluate(Int(Args(R), 'frameId', 0), Str(Args(R), 'expression'));
+  V := FBackend.Evaluate(JInt(Args(R), 'frameId', 0), JStr(Args(R), 'expression'));
   if not V.IsValid then
   begin
-    Fail(R, 'cannot evaluate ' + Str(Args(R), 'expression'));
+    Fail(R, 'cannot evaluate ' + JStr(Args(R), 'expression'));
     Exit;
   end;
-  B := TJSONObject.Create;
+  B := TJSONObject.Create();
   B.Add('result', V.Value);
   B.Add('type', V.TypeName);
   B.Add('variablesReference', 0);
@@ -500,27 +496,27 @@ var
 begin
   if ACommand = 'continue' then
   begin
-    B := TJSONObject.Create;
+    B := TJSONObject.Create();
     B.Add('allThreadsContinued', True);
     Respond(R, B);
-    ReportStop(FBackend.Resume);
+    ReportStop(FBackend.Resume());
   end
   else
   begin
     Respond(R, nil);
     if ACommand = 'next' then
-      ReportStop(FBackend.StepOver)
+      ReportStop(FBackend.StepOver())
     else if ACommand = 'stepIn' then
-      ReportStop(FBackend.StepIn)
+      ReportStop(FBackend.StepIn())
     else
-      ReportStop(FBackend.StepOut);
+      ReportStop(FBackend.StepOut());
   end;
 end;
 
 procedure TDapSession.DoSetExceptionBreakpoints(R: TJSONObject);
 var
   D: TJSONData;
-  I: Integer;
+  I: Int;
   Catch: Boolean;
 begin
   Catch := False;
@@ -529,7 +525,7 @@ begin
     D := Args(R).Find('filters');
     if (D <> nil) and (D.JSONType = jtArray) then
       for I := 0 to D.Count - 1 do
-        if D.Items[I].AsString = 'raised' then
+        if TJSONArray(D).Items[I].AsString = 'raised' then
           Catch := True;
   end;
   FBackend.SetCatchExceptions(Catch);
@@ -538,7 +534,7 @@ end;
 
 procedure TDapSession.DoPause(R: TJSONObject);
 begin
-  FBackend.Pause;
+  FBackend.Pause();
   Respond(R, nil);
 end;
 
@@ -554,21 +550,21 @@ begin
       Exit;
   end;
   try
-    if (D.JSONType = jtObject) and (Str(TJSONObject(D), 'type') = 'request')
-      and (Str(TJSONObject(D), 'command') = 'pause') then
+    if (D.JSONType = jtObject) and (JStr(TJSONObject(D), 'type') = 'request')
+      and (JStr(TJSONObject(D), 'command') = 'pause') then
     begin
       DoPause(TJSONObject(D));
       Result := True;
     end;
   finally
-    D.Free;
+    D.Free();
   end;
 end;
 
 procedure TDapSession.DoDisconnect(R: TJSONObject);
 begin
   if FLaunched then
-    FBackend.Terminate;
+    FBackend.Terminate();
   FLaunched := False;
   Respond(R, nil);
   FFinished := True;
@@ -590,9 +586,9 @@ begin
     if D.JSONType <> jtObject then
       Exit;
     R := TJSONObject(D);
-    if Str(R, 'type') <> 'request' then
+    if JStr(R, 'type') <> 'request' then
       Exit;
-    Cmd := Str(R, 'command');
+    Cmd := JStr(R, 'command');
     try
       if Cmd = 'initialize' then DoInitialize(R)
       else if Cmd = 'launch' then DoLaunch(R)
@@ -615,7 +611,7 @@ begin
         Fail(R, E.ClassName + ': ' + E.Message);
     end;
   finally
-    D.Free;
+    D.Free();
   end;
 end;
 

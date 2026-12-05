@@ -59,6 +59,9 @@ type
 
 const
   O_RDWR = 2;
+  { fcntl commands and flags; the same on Linux, FreeBSD and macOS }
+  F_SETFD = 2;
+  FD_CLOEXEC = 1;
 {$IFDEF LINUX}
   SA_RESTART = $10000000;
 {$ELSE}
@@ -72,7 +75,9 @@ function FpKill(APid: TPid; ASig: Int32): Int32;
 function FpSigAction(ASig: Int32; AAct, AOldAct: PSigActionRec): Int32;
 function FpOpen(const APath: string; AFlags: Int32): Int32;
 function FpClose(AFd: Int32): Int32;
+function FpDup(AFd: Int32): Int32;
 function FpDup2(AOldFd, ANewFd: Int32): Int32;
+function FpFcntl(AFd, ACmd, AArg: Int32): Int32;
 function FpNanoSleep(AReq, ARem: PTimeSpec): Int32;
 { Ends the process at once, without running exit handlers: the forked
   child's way out when exec fails }
@@ -99,7 +104,12 @@ function c_sigaction(ASig: Int32; AAct, AOldAct: PSigActionRec): Int32; cdecl;
   external 'c' name 'sigaction';
 function c_open(APath: PChar; AFlags: Int32): Int32; cdecl; external 'c' name 'open';
 function c_close(AFd: Int32): Int32; cdecl; external 'c' name 'close';
+function c_dup(AFd: Int32): Int32; cdecl; external 'c' name 'dup';
 function c_dup2(AOldFd, ANewFd: Int32): Int32; cdecl; external 'c' name 'dup2';
+{ fcntl is variadic: its third argument goes where the C rules put an
+  extra argument (on the stack on Apple arm64) }
+function c_fcntl(AFd, ACmd: Int32): Int32; cdecl; varargs;
+  external 'c' name 'fcntl';
 function c_nanosleep(AReq, ARem: PTimeSpec): Int32; cdecl;
   external 'c' name 'nanosleep';
 procedure c_exit(AStatus: Int32); cdecl; external 'c' name '_exit';
@@ -142,6 +152,16 @@ end;
 function FpClose(AFd: Int32): Int32;
 begin
   Result := c_close(AFd);
+end;
+
+function FpDup(AFd: Int32): Int32;
+begin
+  Result := c_dup(AFd);
+end;
+
+function FpFcntl(AFd, ACmd, AArg: Int32): Int32;
+begin
+  Result := c_fcntl(AFd, ACmd, AArg);
 end;
 
 function FpDup2(AOldFd, ANewFd: Int32): Int32;

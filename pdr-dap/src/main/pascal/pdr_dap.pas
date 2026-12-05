@@ -17,45 +17,25 @@
 }
 program pdr_dap;
 
-{$mode objfpc}{$H+}
-{$interfaces corba}
-
 uses
-  {$IFDEF UNIX}
-  cthreads,
-  {$ENDIF}
-  Classes, SysUtils, SyncObjs, BaseUnix,
+  Classes, SysUtils, Generics.Collections, Streams, pdr_posix,
   dap_wire, dap_backend, dap_session, dap_engine_backend;
-
-{$IFDEF LINUX}
-const
-  { FPC 3.2.2 declares FD_CLOEXEC in BaseUnix only for the BSDs and macOS;
-    the value is the same on Linux }
-  FD_CLOEXEC = 1;
-{$ENDIF}
 
 type
   TServer = class
   private
-    FOut: THandleStream;
+    FOut: TFileOutputStream;
   public
-    constructor Create(AOutFd: cint);
-    destructor Destroy; override;
-    procedure Send(const AJson: String);
+    constructor Create(AOutFd: Int32);
+    procedure Send(const AJson: string);
   end;
 
-constructor TServer.Create(AOutFd: cint);
+constructor TServer.Create(AOutFd: Int32);
 begin
-  FOut := THandleStream.Create(AOutFd);
+  FOut := TFileOutputStream.FromHandle(AOutFd);
 end;
 
-destructor TServer.Destroy;
-begin
-  FOut.Free;
-  inherited Destroy;
-end;
-
-procedure TServer.Send(const AJson: String);
+procedure TServer.Send(const AJson: string);
 begin
   WriteDapMessage(FOut, AJson);
 end;
@@ -63,96 +43,94 @@ end;
 type
   { Reads requests on its own thread so a pause can interrupt a blocked
     continue: pause is handled at once, the rest are queued for the main
-    thread in order.  An empty entry marks the end of the input. }
+    thread in order.  An empty entry marks the end of the input.
+
+    The thread frees itself: it may be blocked reading when the session
+    ends, and the process exit ends it, where releasing the last reference
+    to a running thread would wait for it. }
   TReader = class(TThread)
   private
-    FInput: TStream;
+    FInput: TInputStream;
     FSession: TDapSession;
-    FQueue: TStringList;
+    FQueue: TQueue<string>;
     FLock: TCriticalSection;
     FReady: TEvent;
-    procedure Push(const ABody: String);
+    procedure Push(const ABody: string);
   protected
     procedure Execute; override;
   public
-    constructor Create(AInput: TStream; ASession: TDapSession);
-    destructor Destroy; override;
+    constructor Create(AInput: TInputStream; ASession: TDapSession);
     { The next request, waiting for one; False at the end of the input. }
-    function Next(out ABody: String): Boolean;
+    function Next(out ABody: string): Boolean;
   end;
 
-constructor TReader.Create(AInput: TStream; ASession: TDapSession);
+constructor TReader.Create(AInput: TInputStream; ASession: TDapSession);
 begin
+  inherited Create(False);
   FInput := AInput;
   FSession := ASession;
-  FQueue := TStringList.Create;
-  FLock := TCriticalSection.Create;
-  FReady := TEvent.Create(nil, False, False, '');
-  inherited Create(False);
+  FQueue := TQueue<string>.Create();
+  FLock := TCriticalSection.Create();
+  FReady := TEvent.Create(False, False);
+  FreeOnTerminate := True;
 end;
 
-destructor TReader.Destroy;
+procedure TReader.Push(const ABody: string);
 begin
-  FReady.Free;
-  FLock.Free;
-  FQueue.Free;
-  inherited Destroy;
-end;
-
-procedure TReader.Push(const ABody: String);
-begin
-  FLock.Enter;
+  FLock.Enter();
   try
-    FQueue.Add(ABody);
+    FQueue.Enqueue(ABody);
   finally
-    FLock.Leave;
+    FLock.Leave();
   end;
-  FReady.SetEvent;
+  FReady.SetEvent();
 end;
 
 procedure TReader.Execute;
 var
-  Body: String;
+  Body: string;
 begin
-  while ReadDapMessage(FInput, Body) do
-    if (Body <> '') and not FSession.HandleWhileRunning(Body) then
-      Push(Body);
+  try
+    while ReadDapMessage(FInput, Body) do
+      if (Body <> '') and not FSession.HandleWhileRunning(Body) then
+        Push(Body);
+  except
+    on E: Exception do
+      { a failed read ends the input as the end of the stream does };
+  end;
   Push('');
 end;
 
-function TReader.Next(out ABody: String): Boolean;
+function TReader.Next(out ABody: string): Boolean;
 begin
   repeat
-    FLock.Enter;
+    FLock.Enter();
     try
       if FQueue.Count > 0 then
       begin
-        ABody := FQueue[0];
-        FQueue.Delete(0);
+        ABody := FQueue.Dequeue();
         Exit(ABody <> '');
       end;
     finally
-      FLock.Leave;
+      FLock.Leave();
     end;
     FReady.WaitFor(INFINITE);
   until False;
 end;
 
 { A private copy of AFd that children do not inherit. }
-function PrivateCopy(AFd: cint): cint;
+function PrivateCopy(AFd: Int32): Int32;
 begin
   Result := FpDup(AFd);
   FpFcntl(Result, F_SETFD, FD_CLOEXEC);
 end;
 
 var
-  InFd, OutFd, NullFd: cint;
-  Input: THandleStream;
+  InFd, OutFd, NullFd: Int32;
   Server: TServer;
-  Backend: TEngineBackend;
   Session: TDapSession;
   Reader: TReader;
-  Body: String;
+  Body: string;
 begin
   InFd := PrivateCopy(0);
   OutFd := PrivateCopy(1);
@@ -165,23 +143,13 @@ begin
   end;
   FpDup2(2, 1);
 
-  Input := THandleStream.Create(InFd);
   Server := TServer.Create(OutFd);
-  Backend := TEngineBackend.Create;
-  Session := TDapSession.Create(Backend, @Server.Send);
-  Reader := TReader.Create(Input, Session);
-  try
-    while Reader.Next(Body) do
-    begin
-      Session.Handle(Body);
-      if Session.Finished then
-        Break;
-    end;
-  finally
-    { The reader may be blocked reading; the process exit ends it. }
-    Session.Free;
-    Backend.Free;
-    Server.Free;
-    Input.Free;
+  Session := TDapSession.Create(TEngineBackend.Create(), @Server.Send);
+  Reader := TReader.Create(TFileInputStream.FromHandle(InFd), Session);
+  while Reader.Next(Body) do
+  begin
+    Session.Handle(Body);
+    if Session.Finished then
+      Break;
   end;
 end.

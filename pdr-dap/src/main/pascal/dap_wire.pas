@@ -10,49 +10,49 @@
 }
 unit dap_wire;
 
-{$mode objfpc}{$H+}
-
 interface
 
 uses
-  Classes, SysUtils;
+  SysUtils, Streams, opdf_streams;
 
 { Read one message body; False at end of stream (or a malformed header). }
-function ReadDapMessage(AStream: TStream; out ABody: String): Boolean;
-procedure WriteDapMessage(AStream: TStream; const ABody: String);
+function ReadDapMessage(AStream: TInputStream; out ABody: string): Boolean;
+procedure WriteDapMessage(AStream: TOutputStream; const ABody: string);
 
 implementation
 
-function ReadHeaderLine(AStream: TStream; out ALine: String): Boolean;
+{ One header line without its line end; False at the end of the stream.
+  Headers are ASCII, so each byte is one character. }
+function ReadHeaderLine(AStream: TInputStream; out ALine: string): Boolean;
 var
-  C: Char;
+  B: Byte;
 begin
   ALine := '';
   Result := False;
-  while AStream.Read(C, 1) = 1 do
+  while AStream.Read(@B, 1) = 1 do
   begin
-    if C = #10 then
+    if B = 10 then
     begin
-      if (Length(ALine) > 0) and (ALine[Length(ALine)] = #13) then
+      if (Length(ALine) > 0) and (OrdAt(ALine, Length(ALine) - 1) = 13) then
         SetLength(ALine, Length(ALine) - 1);
       Exit(True);
     end;
-    ALine := ALine + C;
+    ALine := ALine + Chr(B);
   end;
 end;
 
-function ReadDapMessage(AStream: TStream; out ABody: String): Boolean;
+function ReadDapMessage(AStream: TInputStream; out ABody: string): Boolean;
 var
-  Line: String;
-  Len, Got, N: Integer;
+  Line: string;
+  Len, Got, N: Int;
 begin
   ABody := '';
   Len := -1;
   repeat
     if not ReadHeaderLine(AStream, Line) then
       Exit(False);
-    if SameText(Copy(Line, 1, 15), 'Content-Length:') then
-      Len := StrToIntDef(Trim(Copy(Line, 16, MaxInt)), -1);
+    if SameText(Copy(Line, 0, 15), 'Content-Length:') then
+      Len := StrToIntDef(Trim(Copy(Line, 15, Length(Line))), -1);
   until Line = '';
   if Len < 0 then
     Exit(False);
@@ -60,20 +60,20 @@ begin
   Got := 0;
   while Got < Len do
   begin
-    N := AStream.Read(ABody[Got + 1], Len - Got);
+    N := AStream.Read(Pointer(ABody) + Got, Len - Got);
     if N <= 0 then
       Exit(False);
-    Inc(Got, N);
+    Got := Got + N;
   end;
   Result := True;
 end;
 
-procedure WriteDapMessage(AStream: TStream; const ABody: String);
+procedure WriteDapMessage(AStream: TOutputStream; const ABody: string);
 var
-  Msg: String;
+  Msg: string;
 begin
   Msg := 'Content-Length: ' + IntToStr(Length(ABody)) + #13#10#13#10 + ABody;
-  AStream.WriteBuffer(Msg[1], Length(Msg));
+  WriteExact(AStream, Pointer(Msg), Length(Msg));
 end;
 
 end.
