@@ -14,44 +14,42 @@
 }
 unit pdr_freebsd_ptrace;
 
-{$mode objfpc}{$H+}
-
 interface
 
 {$IFDEF FREEBSD}
 
 uses
-  SysUtils, StrUtils, pdr_posix, pdr_ports;
+  SysUtils, StrUtils, Generics.Collections, pdr_posix, pdr_ports;
 
 type
   TBreakpointInfo = record
-    Address: QWord;
+    Address: UInt64;
     OriginalData: Byte;   // Original first instruction byte (replaced by INT3)
     Active: Boolean;
   end;
 
   TWatchSlotInfo = record
-    Address: QWord;
+    Address: UInt64;
     Size: Byte;
     Active: Boolean;
   end;
 
   TFreeBSDPtraceAdapter = class(TObject, IProcessController)
   private
-    FPID: Integer;
+    FPID: Int;
     FAttached: Boolean;
     FBreakpoints: array of TBreakpointInfo;
-    FLastBreakpointAddr: QWord;
-    FLastBreakpointRBP: QWord;
+    FLastBreakpointAddr: UInt64;
+    FLastBreakpointRBP: UInt64;
     FCommandLineArgs: array of String;
     FWatchSlots: array[0..3] of TWatchSlotInfo;
-    FLastFiredWatchpoint: Integer;
-    FPendingSignal: Integer;
+    FLastFiredWatchpoint: Int;
+    FPendingSignal: Int;
     FRedirectChildIO: Boolean;     // Redirect child stdin/stdout/stderr to /dev/null
 
-    function IsStopSignal(Sig: Integer): Boolean;
-    function SignalName(Sig: Integer): String;
-    function FindBreakpoint(Address: QWord): Integer;
+    function IsStopSignal(Sig: Int): Boolean;
+    function SignalName(Sig: Int): String;
+    function FindBreakpoint(Address: UInt64): Int;
     function HandleBreakpointHit: Boolean;
     { Resuming from a breakpoint: when the program counter is on an active
       breakpoint, run the instruction under it (restore, single-step,
@@ -59,44 +57,44 @@ type
       that step.  A stop is reported AT the breakpoint, with the instruction
       not yet run, and stepped over only here, when the program resumes --
       as the macOS adapter does. }
-    function StepOverBreakpointAtPC(out Stepped: Boolean; out Status: cInt): Boolean;
-    function ReadCodeByte(Address: QWord; out Value: Byte): Boolean;
-    function WriteCodeByte(Address: QWord; Value: Byte): Boolean;
-    function ReadDebugRegister(RegIndex: Integer): QWord;
-    function WriteDebugRegister(RegIndex: Integer; Value: QWord): Boolean;
+    function StepOverBreakpointAtPC(out Stepped: Boolean; out Status: Int32): Boolean;
+    function ReadCodeByte(Address: UInt64; out Value: Byte): Boolean;
+    function WriteCodeByte(Address: UInt64; Value: Byte): Boolean;
+    function ReadDebugRegister(RegIndex: Int): UInt64;
+    function WriteDebugRegister(RegIndex: Int; Value: UInt64): Boolean;
   public
     constructor Create;
     destructor Destroy; override;
 
     function Launch(const BinaryPath: String): Boolean;
-    function Attach(PID: Integer): Boolean;
+    function Attach(PID: Int): Boolean;
     function Detach: Boolean;
     function Resume: Boolean;
     function Step: Boolean;
-    function ReadMemory(Address: QWord; Size: Cardinal; out Buffer): Boolean;
-    function WriteMemory(Address: QWord; Size: Cardinal; const Buffer): Boolean;
+    function ReadMemory(Address: UInt64; Size: UInt32; Buffer: Pointer): Boolean;
+    function WriteMemory(Address: UInt64; Size: UInt32; Buffer: Pointer): Boolean;
     function GetCpuArch(): TCpuArch;
     function KillProcess(): Boolean;
     function GetRegisters(out Regs: TRegisters): Boolean;
     function SetRegisters(const Regs: TRegisters): Boolean;
-    function SetBreakpoint(Address: QWord): Boolean;
-    function RemoveBreakpoint(Address: QWord): Boolean;
-    function GetCurrentAddress: QWord;
-    function GetFrameBasePointer: QWord;
-    function GetLastBreakpointAddress: QWord;
-    function GetLastBreakpointRBP: QWord;
+    function SetBreakpoint(Address: UInt64): Boolean;
+    function RemoveBreakpoint(Address: UInt64): Boolean;
+    function GetCurrentAddress: UInt64;
+    function GetFrameBasePointer: UInt64;
+    function GetLastBreakpointAddress: UInt64;
+    function GetLastBreakpointRBP: UInt64;
     function SetCommandLineArgs(const Args: array of String): Boolean;
-    function SetWatchpoint(Address: QWord; Size: Byte;
-      WatchType: TWatchpointType): Integer;
-    function ClearWatchpoint(Slot: Integer): Boolean;
-    function GetFiredWatchpoint: Integer;
-    function InjectCall(MethodAddr, SelfPtr: QWord;
-      ManagedReturn: Boolean; out RetValue: QWord): Boolean;
+    function SetWatchpoint(Address: UInt64; Size: Byte;
+      WatchType: TWatchpointType): Int;
+    function ClearWatchpoint(Slot: Int): Boolean;
+    function GetFiredWatchpoint: Int;
+    function InjectCall(MethodAddr, SelfPtr: UInt64;
+      ManagedReturn: Boolean; out RetValue: UInt64): Boolean;
     function SendInterrupt: Boolean;
-    function GetLoadBase(const BinaryPath: String): QWord;
-    function GetTLSBase: QWord;
+    function GetLoadBase(const BinaryPath: String): UInt64;
+    function GetTLSBase: UInt64;
 
-    property PID: Integer read FPID;
+    property PID: Int read FPID;
     property IsAttached: Boolean read FAttached;
     property RedirectChildIO: Boolean read FRedirectChildIO write FRedirectChildIO;
   end;
@@ -159,62 +157,62 @@ type
   { FreeBSD register structure for x86_64 (from machine/reg.h) }
   {$IFDEF CPUX86_64}
   TFreeBSDRegs = packed record
-    r_r15: QWord;
-    r_r14: QWord;
-    r_r13: QWord;
-    r_r12: QWord;
-    r_r11: QWord;
-    r_r10: QWord;
-    r_r9: QWord;
-    r_r8: QWord;
-    r_rdi: QWord;
-    r_rsi: QWord;
-    r_rbp: QWord;
-    r_rbx: QWord;
-    r_rdx: QWord;
-    r_rcx: QWord;
-    r_rax: QWord;
-    r_trapno: Cardinal;
-    r_fs: Word;
-    r_gs: Word;
-    r_err: Cardinal;
-    r_es: Word;
-    r_ds: Word;
-    r_rip: QWord;
-    r_cs: QWord;
-    r_rflags: QWord;
-    r_rsp: QWord;
-    r_ss: QWord;
+    r_r15: UInt64;
+    r_r14: UInt64;
+    r_r13: UInt64;
+    r_r12: UInt64;
+    r_r11: UInt64;
+    r_r10: UInt64;
+    r_r9: UInt64;
+    r_r8: UInt64;
+    r_rdi: UInt64;
+    r_rsi: UInt64;
+    r_rbp: UInt64;
+    r_rbx: UInt64;
+    r_rdx: UInt64;
+    r_rcx: UInt64;
+    r_rax: UInt64;
+    r_trapno: UInt32;
+    r_fs: UInt16;
+    r_gs: UInt16;
+    r_err: UInt32;
+    r_es: UInt16;
+    r_ds: UInt16;
+    r_rip: UInt64;
+    r_cs: UInt64;
+    r_rflags: UInt64;
+    r_rsp: UInt64;
+    r_ss: UInt64;
   end;
 
   TFreeBSDDBregs = packed record
-    dr: array[0..15] of QWord;
+    dr: array[0..15] of UInt64;
   end;
   {$ENDIF}
   {$IFDEF CPUI386}
   TFreeBSDRegs = packed record
-    r_fs: Cardinal;
-    r_es: Cardinal;
-    r_ds: Cardinal;
-    r_edi: Cardinal;
-    r_esi: Cardinal;
-    r_ebp: Cardinal;
-    r_isp: Cardinal;
-    r_ebx: Cardinal;
-    r_edx: Cardinal;
-    r_ecx: Cardinal;
-    r_eax: Cardinal;
-    r_trapno: Cardinal;
-    r_err: Cardinal;
-    r_eip: Cardinal;
-    r_cs: Cardinal;
-    r_eflags: Cardinal;
-    r_esp: Cardinal;
-    r_ss: Cardinal;
+    r_fs: UInt32;
+    r_es: UInt32;
+    r_ds: UInt32;
+    r_edi: UInt32;
+    r_esi: UInt32;
+    r_ebp: UInt32;
+    r_isp: UInt32;
+    r_ebx: UInt32;
+    r_edx: UInt32;
+    r_ecx: UInt32;
+    r_eax: UInt32;
+    r_trapno: UInt32;
+    r_err: UInt32;
+    r_eip: UInt32;
+    r_cs: UInt32;
+    r_eflags: UInt32;
+    r_esp: UInt32;
+    r_ss: UInt32;
   end;
 
   TFreeBSDDBregs = packed record
-    dr: array[0..7] of Cardinal;
+    dr: array[0..7] of UInt32;
   end;
   {$ENDIF}
 
@@ -223,31 +221,31 @@ type
   { struct ptrace_io_desc (sys/ptrace.h).  C alignment inserts 4 pad bytes
     after piod_op on amd64; PACKRECORDS C reproduces that. }
   TPtraceIODesc = record
-    piod_op: cInt;        { PIOD_READ_D / PIOD_WRITE_D }
+    piod_op: Int32;        { PIOD_READ_D / PIOD_WRITE_D }
     piod_offs: Pointer;   { child (tracee) address }
     piod_addr: Pointer;   { parent (tracer) buffer }
-    piod_len: PtrUInt;    { in: requested length; out: bytes transferred }
+    piod_len: UInt64;    { in: requested length; out: bytes transferred }
   end;
 {$PACKRECORDS DEFAULT}
 
 { FreeBSD libc: int ptrace(int request, pid_t pid, caddr_t addr, int data).
   The return type is int — unlike Linux where ptrace returns long.  All
   memory transfers go through PT_IO, so no caller needs a word-sized result. }
-function ptrace(request: cInt; pid: TPid; addr: Pointer; data: cInt): cInt;
+function ptrace(request: Int32; pid: TPid; addr: Pointer; data: Int32): Int32;
   cdecl; external 'c' name 'ptrace';
 
-function c_setpgid(pid: TPid; pgid: TPid): cInt;
+function c_setpgid(pid: TPid; pgid: TPid): Int32;
   cdecl; external 'c' name 'setpgid';
 
-function c_sysctl(name: pcint; namelen: cuint; oldp: Pointer;
-  var oldlenp: PtrUInt; newp: Pointer; newlen: PtrUInt): cInt;
+function c_sysctl(name: PInt32; namelen: UInt32; oldp: Pointer;
+  var oldlenp: UInt64; newp: Pointer; newlen: UInt64): Int32;
   cdecl; external 'c' name 'sysctl';
 
 { C errno — ptrace is linked from libc, so it sets the C errno, not FPC's
   internal one.  FreeBSD libc exposes it via __error (glibc: __errno_location). }
-function __error: PLongInt; cdecl; external 'c' name '__error';
+function __error: PInt32; cdecl; external 'c' name '__error';
 
-function LibcErrno: LongInt;
+function LibcErrno: Int32;
 begin
   Result := __error()^;
 end;
@@ -256,7 +254,7 @@ var
   gWaitingPID: TPid = -1;
   gUserInterrupted: Boolean = False;
 
-procedure HandleSIGINT(Sig: cInt); cdecl;
+procedure HandleSIGINT(Sig: Int32); cdecl;
 begin
   if gWaitingPID > 0 then
     FpKill(gWaitingPID, SIGSTOP);
@@ -267,10 +265,10 @@ end;
 
 constructor TFreeBSDPtraceAdapter.Create;
 var
-  I: Integer;
+  I: Int;
   SigAct, OldAct: SigActionRec;
 begin
-  inherited Create;
+  inherited Create();
   FPID := -1;
   FAttached := False;
   FLastBreakpointAddr := 0;
@@ -289,11 +287,11 @@ end;
 destructor TFreeBSDPtraceAdapter.Destroy;
 begin
   if FAttached then
-    Detach;
-  inherited Destroy;
+    Detach();
+  inherited Destroy();
 end;
 
-function TFreeBSDPtraceAdapter.IsStopSignal(Sig: Integer): Boolean;
+function TFreeBSDPtraceAdapter.IsStopSignal(Sig: Int): Boolean;
 begin
   case Sig of
     SIGSEGV, SIGFPE, SIGILL, SIGBUS, SIGABRT:
@@ -303,7 +301,7 @@ begin
   end;
 end;
 
-function TFreeBSDPtraceAdapter.SignalName(Sig: Integer): String;
+function TFreeBSDPtraceAdapter.SignalName(Sig: Int): String;
 begin
   case Sig of
     SIGHUP:   Result := 'SIGHUP';
@@ -329,10 +327,10 @@ end;
 function TFreeBSDPtraceAdapter.Launch(const BinaryPath: String): Boolean;
 var
   ChildPID: TPid;
-  Status: cInt;
+  Status: Int32;
   Args: array of PChar;
-  I: Integer;
-  NullFD: cInt;
+  I: Int;
+  NullFD: Int32;
 begin
   Result := False;
 
@@ -351,7 +349,7 @@ begin
   if gVerbose then
     WriteLn(StdErr, '[INFO] Launching program: ', BinaryPath);
 
-  ChildPID := FpFork;
+  ChildPID := FpFork();
 
   if ChildPID = -1 then
   begin
@@ -427,9 +425,9 @@ begin
   end;
 end;
 
-function TFreeBSDPtraceAdapter.Attach(PID: Integer): Boolean;
+function TFreeBSDPtraceAdapter.Attach(PID: Int): Boolean;
 var
-  Status: cInt;
+  Status: Int32;
 begin
   Result := False;
 
@@ -443,7 +441,7 @@ begin
 
   if ptrace(PT_ATTACH, FPID, nil, 0) = -1 then
   begin
-    WriteLn(StdErr, '[ERROR] Failed to attach to process ', PID, ': ', SysErrorMessage(LibcErrno));
+    WriteLn(StdErr, '[ERROR] Failed to attach to process ', PID, ': ', SysErrorMessage(LibcErrno()));
     FPID := -1;
     Exit;
   end;
@@ -463,7 +461,7 @@ end;
 
 function TFreeBSDPtraceAdapter.Detach: Boolean;
 var
-  I: Integer;
+  I: Int;
 begin
   Result := False;
 
@@ -488,7 +486,7 @@ begin
   { FreeBSD PT_DETACH: addr=1 (resume at current PC), data=signal to deliver }
   if ptrace(PT_DETACH, FPID, Pointer(1), 0) = -1 then
   begin
-    WriteLn(StdErr, '[ERROR] Failed to detach from process: ', SysErrorMessage(LibcErrno));
+    WriteLn(StdErr, '[ERROR] Failed to detach from process: ', SysErrorMessage(LibcErrno()));
     Exit;
   end;
 
@@ -501,15 +499,15 @@ end;
 
 function TFreeBSDPtraceAdapter.Resume: Boolean;
 var
-  Status: cInt;
+  Status: Int32;
   WaitResult: TPid;
-  DR6: QWord;
+  DR6: UInt64;
   Regs: TRegisters;
-  WatchSlot: Integer;
-  Sig: Integer;
-  DataSignal: cInt;
+  WatchSlot: Int;
+  Sig: Int;
+  DataSignal: Int32;
   Stepped: Boolean;
-  BpIdx: Integer;
+  BpIdx: Int;
 begin
   Result := False;
   FLastFiredWatchpoint := -1;
@@ -601,7 +599,7 @@ begin
     { FreeBSD PT_CONTINUE: addr=1 means resume at current PC, data=signal }
     if ptrace(PT_CONTINUE, FPID, Pointer(1), DataSignal) = -1 then
     begin
-      WriteLn(StdErr, '[ERROR] Failed to continue process: ', SysErrorMessage(LibcErrno));
+      WriteLn(StdErr, '[ERROR] Failed to continue process: ', SysErrorMessage(LibcErrno()));
       Exit;
     end;
 
@@ -653,7 +651,7 @@ begin
         end
         else
         begin
-          if not HandleBreakpointHit then
+          if not HandleBreakpointHit() then
           begin
             WriteLn(StdErr, '[ERROR] Failed to handle breakpoint');
             Exit;
@@ -709,10 +707,10 @@ end;
 function TFreeBSDPtraceAdapter.Step: Boolean;
 var
   Regs: TRegisters;
-  Status: cInt;
+  Status: Int32;
   WaitResult: TPid;
-  Sig: Integer;
-  DataSignal: cInt;
+  Sig: Int;
+  DataSignal: Int32;
   HaveStatus: Boolean;
 begin
   Result := False;
@@ -736,7 +734,7 @@ begin
       { FreeBSD PT_STEP: addr=1 means resume at current PC, data=signal }
       if ptrace(PT_STEP, FPID, Pointer(1), DataSignal) = -1 then
       begin
-        WriteLn(StdErr, '[ERROR] Failed to single step: ', SysErrorMessage(LibcErrno));
+        WriteLn(StdErr, '[ERROR] Failed to single step: ', SysErrorMessage(LibcErrno()));
         Exit;
       end;
 
@@ -827,8 +825,7 @@ end;
   word-loop ported from Linux corrupts every transfer.  PT_IO takes an
   arbitrary length and does the whole copy in one syscall. }
 
-function TFreeBSDPtraceAdapter.ReadMemory(Address: QWord; Size: Cardinal;
-  out Buffer): Boolean;
+function TFreeBSDPtraceAdapter.ReadMemory(Address: UInt64; Size: UInt32; Buffer: Pointer): Boolean;
 var
   IO: TPtraceIODesc;
 begin
@@ -845,14 +842,14 @@ begin
 
   FillByte(IO, SizeOf(IO), 0);
   IO.piod_op := PIOD_READ_D;
-  IO.piod_offs := Pointer(PtrUInt(Address));
-  IO.piod_addr := @Buffer;
+  IO.piod_offs := Pointer(UInt64(Address));
+  IO.piod_addr := Buffer;
   IO.piod_len := Size;
 
   if ptrace(PT_IO, FPID, @IO, 0) = -1 then
   begin
     WriteLn(StdErr, '[ERROR] Failed to read memory at $', IntToHex(Address, 16),
-            ': ', SysErrorMessage(LibcErrno));
+            ': ', SysErrorMessage(LibcErrno()));
     Exit;
   end;
 
@@ -866,8 +863,7 @@ begin
   Result := True;
 end;
 
-function TFreeBSDPtraceAdapter.WriteMemory(Address: QWord; Size: Cardinal;
-  const Buffer): Boolean;
+function TFreeBSDPtraceAdapter.WriteMemory(Address: UInt64; Size: UInt32; Buffer: Pointer): Boolean;
 var
   IO: TPtraceIODesc;
 begin
@@ -884,14 +880,14 @@ begin
 
   FillByte(IO, SizeOf(IO), 0);
   IO.piod_op := PIOD_WRITE_D;
-  IO.piod_offs := Pointer(PtrUInt(Address));
-  IO.piod_addr := @Buffer;
+  IO.piod_offs := Pointer(UInt64(Address));
+  IO.piod_addr := Buffer;
   IO.piod_len := Size;
 
   if ptrace(PT_IO, FPID, @IO, 0) = -1 then
   begin
     WriteLn(StdErr, '[ERROR] Failed to write memory at $', IntToHex(Address, 16),
-            ': ', SysErrorMessage(LibcErrno));
+            ': ', SysErrorMessage(LibcErrno()));
     Exit;
   end;
 
@@ -909,15 +905,15 @@ end;
   read-only text mappings (proc_rwmem handles the protection), so these
   are plain 1-byte transfers. }
 
-function TFreeBSDPtraceAdapter.ReadCodeByte(Address: QWord; out Value: Byte): Boolean;
+function TFreeBSDPtraceAdapter.ReadCodeByte(Address: UInt64; out Value: Byte): Boolean;
 begin
   Value := 0;
-  Result := ReadMemory(Address, 1, Value);
+  Result := ReadMemory(Address, 1, @Value);
 end;
 
-function TFreeBSDPtraceAdapter.WriteCodeByte(Address: QWord; Value: Byte): Boolean;
+function TFreeBSDPtraceAdapter.WriteCodeByte(Address: UInt64; Value: Byte): Boolean;
 begin
-  Result := WriteMemory(Address, 1, Value);
+  Result := WriteMemory(Address, 1, @Value);
 end;
 
 
@@ -968,7 +964,7 @@ begin
   { FreeBSD PT_GETREGS: addr is ignored, data points to struct reg }
   if ptrace(PT_GETREGS, FPID, @FreeBSDRegs, 0) = -1 then
   begin
-    WriteLn(StdErr, '[ERROR] Failed to get registers: ', SysErrorMessage(LibcErrno));
+    WriteLn(StdErr, '[ERROR] Failed to get registers: ', SysErrorMessage(LibcErrno()));
     Exit;
   end;
 
@@ -1026,7 +1022,7 @@ begin
   { Get current registers first to preserve segment registers etc. }
   if ptrace(PT_GETREGS, FPID, @FreeBSDRegs, 0) = -1 then
   begin
-    WriteLn(StdErr, '[ERROR] Failed to get current registers: ', SysErrorMessage(LibcErrno));
+    WriteLn(StdErr, '[ERROR] Failed to get current registers: ', SysErrorMessage(LibcErrno()));
     Exit;
   end;
 
@@ -1066,7 +1062,7 @@ begin
 
   if ptrace(PT_SETREGS, FPID, @FreeBSDRegs, 0) = -1 then
   begin
-    WriteLn(StdErr, '[ERROR] Failed to set registers: ', SysErrorMessage(LibcErrno));
+    WriteLn(StdErr, '[ERROR] Failed to set registers: ', SysErrorMessage(LibcErrno()));
     Exit;
   end;
 
@@ -1078,9 +1074,9 @@ end;
 function TFreeBSDPtraceAdapter.HandleBreakpointHit: Boolean;
 var
   Regs: TRegisters;
-  BreakpointAddr: QWord;
-  Idx: Integer;
-  Status: cInt;
+  BreakpointAddr: UInt64;
+  Idx: Int;
+  Status: Int32;
 begin
   Result := False;
 
@@ -1139,11 +1135,11 @@ begin
 end;
 
 function TFreeBSDPtraceAdapter.StepOverBreakpointAtPC(out Stepped: Boolean;
-  out Status: cInt): Boolean;
+  out Status: Int32): Boolean;
 var
   Regs: TRegisters;
-  PC: QWord;
-  Idx: Integer;
+  PC: UInt64;
+  Idx: Int;
 begin
   Result := False;
   Stepped := False;
@@ -1189,9 +1185,9 @@ begin
   Result := True;
 end;
 
-function TFreeBSDPtraceAdapter.FindBreakpoint(Address: QWord): Integer;
+function TFreeBSDPtraceAdapter.FindBreakpoint(Address: UInt64): Int;
 var
-  I: Integer;
+  I: Int;
 begin
   Result := -1;
   for I := 0 to High(FBreakpoints) do
@@ -1201,10 +1197,10 @@ begin
   end;
 end;
 
-function TFreeBSDPtraceAdapter.SetBreakpoint(Address: QWord): Boolean;
+function TFreeBSDPtraceAdapter.SetBreakpoint(Address: UInt64): Boolean;
 var
   OrigByte: Byte;
-  Idx: Integer;
+  Idx: Int;
   BpInfo: TBreakpointInfo;
 begin
   Result := False;
@@ -1262,9 +1258,9 @@ begin
   Result := True;
 end;
 
-function TFreeBSDPtraceAdapter.RemoveBreakpoint(Address: QWord): Boolean;
+function TFreeBSDPtraceAdapter.RemoveBreakpoint(Address: UInt64): Boolean;
 var
-  Idx: Integer;
+  Idx: Int;
 begin
   Result := False;
 
@@ -1300,7 +1296,7 @@ begin
   Result := True;
 end;
 
-function TFreeBSDPtraceAdapter.GetCurrentAddress: QWord;
+function TFreeBSDPtraceAdapter.GetCurrentAddress: UInt64;
 var
   Regs: TRegisters;
 begin
@@ -1315,7 +1311,7 @@ begin
   {$ENDIF}
 end;
 
-function TFreeBSDPtraceAdapter.GetFrameBasePointer: QWord;
+function TFreeBSDPtraceAdapter.GetFrameBasePointer: UInt64;
 var
   Regs: TRegisters;
 begin
@@ -1330,19 +1326,19 @@ begin
   {$ENDIF}
 end;
 
-function TFreeBSDPtraceAdapter.GetLastBreakpointAddress: QWord;
+function TFreeBSDPtraceAdapter.GetLastBreakpointAddress: UInt64;
 begin
   Result := FLastBreakpointAddr;
 end;
 
-function TFreeBSDPtraceAdapter.GetLastBreakpointRBP: QWord;
+function TFreeBSDPtraceAdapter.GetLastBreakpointRBP: UInt64;
 begin
   Result := FLastBreakpointRBP;
 end;
 
 function TFreeBSDPtraceAdapter.SetCommandLineArgs(const Args: array of String): Boolean;
 var
-  I: Integer;
+  I: Int;
 begin
   SetLength(FCommandLineArgs, Length(Args));
   for I := 0 to High(Args) do
@@ -1356,7 +1352,7 @@ end;
 
 { Debug register access via PT_GETDBREGS/PT_SETDBREGS }
 
-function TFreeBSDPtraceAdapter.ReadDebugRegister(RegIndex: Integer): QWord;
+function TFreeBSDPtraceAdapter.ReadDebugRegister(RegIndex: Int): UInt64;
 var
   DBregs: TFreeBSDDBregs;
 begin
@@ -1372,8 +1368,8 @@ begin
   {$ENDIF}
 end;
 
-function TFreeBSDPtraceAdapter.WriteDebugRegister(RegIndex: Integer;
-  Value: QWord): Boolean;
+function TFreeBSDPtraceAdapter.WriteDebugRegister(RegIndex: Int;
+  Value: UInt64): Boolean;
 var
   DBregs: TFreeBSDDBregs;
 begin
@@ -1385,17 +1381,17 @@ begin
   DBregs.dr[RegIndex] := Value;
   {$ENDIF}
   {$IFDEF CPUI386}
-  DBregs.dr[RegIndex] := Cardinal(Value);
+  DBregs.dr[RegIndex] := UInt32(Value);
   {$ENDIF}
   Result := ptrace(PT_SETDBREGS, FPID, @DBregs, 0) <> -1;
 end;
 
-function TFreeBSDPtraceAdapter.SetWatchpoint(Address: QWord; Size: Byte;
-  WatchType: TWatchpointType): Integer;
+function TFreeBSDPtraceAdapter.SetWatchpoint(Address: UInt64; Size: Byte;
+  WatchType: TWatchpointType): Int;
 var
-  Slot: Integer;
-  DR7, EnableBit, CondBits, LenBits: QWord;
-  LenCode, CondCode: QWord;
+  Slot: Int;
+  DR7, EnableBit, CondBits, LenBits: UInt64;
+  LenCode, CondCode: UInt64;
 begin
   Result := -1;
 
@@ -1445,7 +1441,7 @@ begin
 
   DR7 := ReadDebugRegister(7);
 
-  EnableBit := QWord(1) shl (2 * Slot);
+  EnableBit := UInt64(1) shl (2 * Slot);
   CondBits := CondCode shl (16 + 4 * Slot);
   LenBits := LenCode shl (18 + 4 * Slot);
 
@@ -1469,9 +1465,9 @@ begin
   Result := Slot;
 end;
 
-function TFreeBSDPtraceAdapter.ClearWatchpoint(Slot: Integer): Boolean;
+function TFreeBSDPtraceAdapter.ClearWatchpoint(Slot: Int): Boolean;
 var
-  DR7, Mask: QWord;
+  DR7, Mask: UInt64;
 begin
   Result := False;
 
@@ -1489,7 +1485,7 @@ begin
   end;
 
   DR7 := ReadDebugRegister(7);
-  Mask := not (QWord($3) shl (2 * Slot) or QWord($F) shl (16 + 4 * Slot));
+  Mask := not (UInt64($3) shl (2 * Slot) or UInt64($F) shl (16 + 4 * Slot));
   DR7 := DR7 and Mask;
 
   if not WriteDebugRegister(7, DR7) then
@@ -1508,27 +1504,27 @@ begin
   Result := True;
 end;
 
-function TFreeBSDPtraceAdapter.GetFiredWatchpoint: Integer;
+function TFreeBSDPtraceAdapter.GetFiredWatchpoint: Int;
 begin
   Result := FLastFiredWatchpoint;
 end;
 
-function TFreeBSDPtraceAdapter.InjectCall(MethodAddr, SelfPtr: QWord;
-  ManagedReturn: Boolean; out RetValue: QWord): Boolean;
+function TFreeBSDPtraceAdapter.InjectCall(MethodAddr, SelfPtr: UInt64;
+  ManagedReturn: Boolean; out RetValue: UInt64): Boolean;
 {$IFDEF CPUX86_64}
 const
   MAX_ITERATIONS = 1000;
 var
   SavedRegs, NewRegs, RetRegs: TRegisters;
-  SentinelAddr: QWord;
+  SentinelAddr: UInt64;
   OrigByte: Byte;
-  NewRSP, ResultBufAddr: QWord;
-  ReturnAddr: QWord;
-  ZeroBuf: QWord;
-  Status: cInt;
-  Iterations: Integer;
-  StoppedAddr: QWord;
-  BpIdx: Integer;
+  NewRSP, ResultBufAddr: UInt64;
+  ReturnAddr: UInt64;
+  ZeroBuf: UInt64;
+  Status: Int32;
+  Iterations: Int;
+  StoppedAddr: UInt64;
+  BpIdx: Int;
 begin
   Result := False;
   RetValue := 0;
@@ -1559,15 +1555,15 @@ begin
     Exit;
   end;
 
-  NewRSP := (SavedRegs.SP - 128 - 8) and QWord($FFFFFFFFFFFFFFF0);
+  NewRSP := (SavedRegs.SP - 128 - 8) and UInt64($FFFFFFFFFFFFFFF0);
 
   ResultBufAddr := 0;
   if ManagedReturn then
   begin
     ResultBufAddr := NewRSP - 8;
-    NewRSP := (NewRSP - 16) and QWord($FFFFFFFFFFFFFFF0);
+    NewRSP := (NewRSP - 16) and UInt64($FFFFFFFFFFFFFFF0);
     ZeroBuf := 0;
-    if not WriteMemory(ResultBufAddr, 8, ZeroBuf) then
+    if not WriteMemory(ResultBufAddr, 8, @ZeroBuf) then
     begin
       WriteLn(StdErr, '[ERROR] InjectCall: failed to zero result buffer');
       WriteCodeByte(SentinelAddr, OrigByte);
@@ -1576,7 +1572,7 @@ begin
   end;
 
   ReturnAddr := SentinelAddr;
-  if not WriteMemory(NewRSP, 8, ReturnAddr) then
+  if not WriteMemory(NewRSP, 8, @ReturnAddr) then
   begin
     WriteLn(StdErr, '[ERROR] InjectCall: failed to write return address');
     WriteCodeByte(SentinelAddr, OrigByte);
@@ -1705,22 +1701,22 @@ end;
   end.
   The load base is the lowest mapping of the binary with file offset 0. }
 
-function TFreeBSDPtraceAdapter.GetLoadBase(const BinaryPath: String): QWord;
+function TFreeBSDPtraceAdapter.GetLoadBase(const BinaryPath: String): UInt64;
 const
   KVE_START_OFS = 8;
   KVE_OFFSET_OFS = 24;
   KVE_PATH_OFS = 136;
 var
-  Mib: array[0..3] of LongInt;
+  Mib: array[0..3] of Int32;
   Buf: array of Byte;
-  Len: PtrUInt;
-  P: PtrUInt;
-  StructSize: LongInt;
-  KStart, KOffset: QWord;
+  Len: UInt64;
+  P: UInt64;
+  StructSize: Int32;
+  KStart, KOffset: UInt64;
   EntryPath, BinaryBaseName: String;
-  MapsFile: TextFile;
+  Lines: TList<String>;
   Line, AddrStr: String;
-  SpacePos: Integer;
+  SpacePos, L: Int;
 begin
   Result := 0;
 
@@ -1745,14 +1741,14 @@ begin
       P := 0;
       while P + 32 <= Len do
       begin
-        StructSize := PLongInt(@Buf[P])^;
-        if (StructSize <= 0) or (P + PtrUInt(StructSize) > Len) then
+        StructSize := PInt32(@Buf[P])^;
+        if (StructSize <= 0) or (P + UInt64(StructSize) > Len) then
           Break;
         if StructSize > KVE_PATH_OFS then
         begin
-          KStart := PQWord(@Buf[P + KVE_START_OFS])^;
-          KOffset := PQWord(@Buf[P + KVE_OFFSET_OFS])^;
-          EntryPath := PChar(@Buf[P + KVE_PATH_OFS]);
+          KStart := PUInt64(@Buf[P + KVE_START_OFS])^;
+          KOffset := PUInt64(@Buf[P + KVE_OFFSET_OFS])^;
+          EntryPath := string(PChar(@Buf[P + KVE_PATH_OFS]));
           if (KOffset = 0) and (EntryPath <> '') and
              (ExtractFileName(EntryPath) = BinaryBaseName) then
           begin
@@ -1760,7 +1756,7 @@ begin
             Break;
           end;
         end;
-        Inc(P, PtrUInt(StructSize));
+        Inc(P, UInt64(StructSize));
       end;
     end;
   end;
@@ -1776,41 +1772,30 @@ begin
     0x<start> 0x<end> resident privres obj perms ... vnode /path/to/file ...
     Entries are sorted by address; the first line naming the binary is its
     lowest mapping. }
-  {$PUSH}{$I-}
-  AssignFile(MapsFile, '/proc/' + IntToStr(FPID) + '/map');
-  Reset(MapsFile);
-  if IOResult <> 0 then
-    Exit;
-
-  while not EOF(MapsFile) do
+  Lines := SplitLines(ReadFile('/proc/' + IntToStr(FPID) + '/map'));
+  for L := 0 to Lines.Count - 1 do
   begin
-    ReadLn(MapsFile, Line);
-    if IOResult <> 0 then
-      Break;
-
-    if Pos('/' + BinaryBaseName, Line) > 0 then
+    Line := Lines[L];
+    if Pos('/' + BinaryBaseName, Line) < 0 then
+      Continue;
+    SpacePos := Pos(' ', Line);
+    if (SpacePos > 2) and (Copy(Line, 0, 2) = '0x') then
     begin
-      SpacePos := Pos(' ', Line);
-      if (SpacePos > 3) and (Copy(Line, 1, 2) = '0x') then
-      begin
-        AddrStr := Copy(Line, 3, SpacePos - 3);
-        Result := StrToQWordDef('$' + AddrStr, 0);
-        Break;
-      end;
+      AddrStr := Copy(Line, 2, SpacePos - 2);
+      if not TryStrToUInt64('$' + AddrStr, Result) then
+        Result := 0;
+      Break;
     end;
   end;
-
-  CloseFile(MapsFile);
-  {$POP}
 
   if gVerbose and (Result <> 0) then
     WriteLn(StdErr, '[DEBUG] Load base from /proc/map: $', IntToHex(Result, 16));
 end;
 
-function TFreeBSDPtraceAdapter.GetTLSBase: QWord;
+function TFreeBSDPtraceAdapter.GetTLSBase: UInt64;
 {$IFDEF CPUX86_64}
 var
-  Base: QWord;
+  Base: UInt64;
 begin
   Result := 0;
   if (FPID <= 0) or (not FAttached) then
@@ -1820,7 +1805,7 @@ begin
   if ptrace(PT_GETFSBASE, FPID, @Base, 0) = -1 then
   begin
     if gVerbose then
-      WriteLn(StdErr, '[DEBUG] PT_GETFSBASE failed: ', SysErrorMessage(LibcErrno));
+      WriteLn(StdErr, '[DEBUG] PT_GETFSBASE failed: ', SysErrorMessage(LibcErrno()));
     Exit;
   end;
   Result := Base;

@@ -9,20 +9,18 @@
 }
 unit pdr_linux_ptrace;
 
-{$mode objfpc}{$H+}
-
 interface
 
 {$IFDEF LINUX}
 
 uses
-  SysUtils, StrUtils, pdr_posix, pdr_ports;
+  SysUtils, StrUtils, Generics.Collections, IO.Files, pdr_posix, pdr_ports;
 
 type
   { Breakpoint information }
   TBreakpointInfo = record
-    Address: QWord;
-    OriginalData: cLong;  // Original instruction data
+    Address: UInt64;
+    OriginalData: Int64;  // Original instruction data
     Active: Boolean;
   end;
 
@@ -34,15 +32,15 @@ type
     Running: Boolean;     // resumed, and no stop of it collected since
     StopSent: Boolean;    // a SIGSTOP we sent (or a new thread's first stop) is still to arrive
     NeedsSetup: Boolean;  // new thread: give it the watchpoint registers at its first stop
-    PendingSig: Integer;  // signal to deliver when it is next resumed
+    PendingSig: Int;  // signal to deliver when it is next resumed
     HasEvent: Boolean;    // a stop to report, collected while stopping the others
-    EventStatus: cInt;
-    EventDR6: QWord;
+    EventStatus: Int32;
+    EventDR6: UInt64;
   end;
 
   { Watchpoint slot info }
   TWatchSlotInfo = record
-    Address: QWord;
+    Address: UInt64;
     Size: Byte;
     Active: Boolean;
   end;
@@ -50,105 +48,105 @@ type
   { Linux ptrace implementation of IProcessController }
   TLinuxPtraceAdapter = class(TObject, IProcessController)
   private
-    FPID: Integer;              // the process (thread group, = its main thread)
+    FPID: Int;              // the process (thread group, = its main thread)
     FTid: TPid;                 // the current thread: registers, steps and resumes act on it
     FThreads: array of TLinuxThreadInfo;
-    FDR7: QWord;                // DR7 as every thread carries it (watchpoints are per thread)
+    FDR7: UInt64;                // DR7 as every thread carries it (watchpoints are per thread)
     FAttached: Boolean;
     FBreakpoints: array of TBreakpointInfo;
-    FLastBreakpointAddr: QWord;  // Address of last breakpoint hit (before handling)
-    FLastBreakpointRBP: QWord;   // Frame base pointer saved at last breakpoint hit
+    FLastBreakpointAddr: UInt64;  // Address of last breakpoint hit (before handling)
+    FLastBreakpointRBP: UInt64;   // Frame base pointer saved at last breakpoint hit
     FCommandLineArgs: array of String;  // Command-line arguments for the program
     FWatchSlots: array[0..3] of TWatchSlotInfo;
-    FLastFiredWatchpoint: Integer;  // -1 = none, 0-3 = slot
-    FPendingSignal: Integer;       // Signal to deliver on next continue (0 = none)
+    FLastFiredWatchpoint: Int;  // -1 = none, 0-3 = slot
+    FPendingSignal: Int;       // Signal to deliver on next continue (0 = none)
     FRedirectChildIO: Boolean;     // Redirect child stdin/stdout/stderr to /dev/null
 
     { Signal classification helpers }
-    function IsStopSignal(Sig: Integer): Boolean;
-    function SignalName(Sig: Integer): String;
+    function IsStopSignal(Sig: Int): Boolean;
+    function SignalName(Sig: Int): String;
 
     { Breakpoint management helpers }
-    function FindBreakpoint(Address: QWord): Integer;
-    function GetOriginalData(Address: QWord): cLong;
+    function FindBreakpoint(Address: UInt64): Int;
+    function GetOriginalData(Address: UInt64): Int64;
     function HandleBreakpointHit: Boolean;
 
     { Threads }
-    function ThreadIndex(ATid: TPid): Integer;
-    function AddThread(ATid: TPid; ARunning: Boolean): Integer;
+    function ThreadIndex(ATid: TPid): Int;
+    function AddThread(ATid: TPid; ARunning: Boolean): Int;
     procedure RemoveThread(ATid: TPid);
     procedure ProcessGone;
-    procedure SetupThread(Idx: Integer);
-    function WriteDebugRegisterTo(ATid: TPid; RegIndex: Integer; Value: QWord): Boolean;
-    function WriteDebugRegisterAll(RegIndex: Integer; Value: QWord): Boolean;
-    function WaitAny(out Status: cInt): TPid;
-    function WaitThread(ATid: TPid; out Status: cInt): TPid;
+    procedure SetupThread(Idx: Int);
+    function WriteDebugRegisterTo(ATid: TPid; RegIndex: Int; Value: UInt64): Boolean;
+    function WriteDebugRegisterAll(RegIndex: Int; Value: UInt64): Boolean;
+    function WaitAny(out Status: Int32): TPid;
+    function WaitThread(ATid: TPid; out Status: Int32): TPid;
     procedure NoteClone(AParent: TPid);
-    procedure CollectStop(Idx: Integer; Status: cInt);
-    procedure FlushStopSignal(Idx: Integer);
+    procedure CollectStop(Idx: Int; Status: Int32);
+    procedure FlushStopSignal(Idx: Int);
     procedure StopOtherThreads;
     procedure ResumeAllThreads;
-    function ReportStop(Sig: Integer; DR6: QWord): Boolean;
+    function ReportStop(Sig: Int; DR6: UInt64): Boolean;
     { Resuming from a breakpoint: when the program counter is on an active
       breakpoint, run the instruction under it (restore, single-step,
       re-insert).  Stepped says whether it did; Status is the wait status of
       that step.  A stop is reported AT the breakpoint, with the instruction
       not yet run, and stepped over only here, when the program resumes --
       as the macOS adapter does. }
-    function StepOverBreakpointAtPC(out Stepped: Boolean; out Status: cInt): Boolean;
+    function StepOverBreakpointAtPC(out Stepped: Boolean; out Status: Int32): Boolean;
 
     { Debug register helpers }
-    function ReadDebugRegister(RegIndex: Integer): QWord;
-    function WriteDebugRegister(RegIndex: Integer; Value: QWord): Boolean;
+    function ReadDebugRegister(RegIndex: Int): UInt64;
+    function WriteDebugRegister(RegIndex: Int; Value: UInt64): Boolean;
   public
     constructor Create;
     destructor Destroy; override;
 
     { IProcessController implementation }
     function Launch(const BinaryPath: String): Boolean;
-    function Attach(PID: Integer): Boolean;
+    function Attach(PID: Int): Boolean;
     function Detach: Boolean;
     function Resume: Boolean;
     function Step: Boolean;
-    function ReadMemory(Address: QWord; Size: Cardinal; out Buffer): Boolean;
-    function WriteMemory(Address: QWord; Size: Cardinal; const Buffer): Boolean;
+    function ReadMemory(Address: UInt64; Size: UInt32; Buffer: Pointer): Boolean;
+    function WriteMemory(Address: UInt64; Size: UInt32; Buffer: Pointer): Boolean;
     function GetCpuArch(): TCpuArch;
     function KillProcess(): Boolean;
     function GetRegisters(out Regs: TRegisters): Boolean;
     function SetRegisters(const Regs: TRegisters): Boolean;
-    function SetBreakpoint(Address: QWord): Boolean;
-    function RemoveBreakpoint(Address: QWord): Boolean;
-    function GetCurrentAddress: QWord;
-    function GetFrameBasePointer: QWord;
+    function SetBreakpoint(Address: UInt64): Boolean;
+    function RemoveBreakpoint(Address: UInt64): Boolean;
+    function GetCurrentAddress: UInt64;
+    function GetFrameBasePointer: UInt64;
 
     { Get the address of the last breakpoint that was hit (before handling) }
-    function GetLastBreakpointAddress: QWord;
+    function GetLastBreakpointAddress: UInt64;
 
     { Get the frame base pointer saved at last breakpoint hit (before single-step) }
-    function GetLastBreakpointRBP: QWord;
+    function GetLastBreakpointRBP: UInt64;
 
     { Set command-line arguments for program }
     function SetCommandLineArgs(const Args: array of String): Boolean;
 
     { Hardware watchpoints }
-    function SetWatchpoint(Address: QWord; Size: Byte;
-      WatchType: TWatchpointType): Integer;
-    function ClearWatchpoint(Slot: Integer): Boolean;
-    function GetFiredWatchpoint: Integer;
+    function SetWatchpoint(Address: UInt64; Size: Byte;
+      WatchType: TWatchpointType): Int;
+    function ClearWatchpoint(Slot: Int): Boolean;
+    function GetFiredWatchpoint: Int;
 
     { Method call injection }
-    function InjectCall(MethodAddr, SelfPtr: QWord;
-      ManagedReturn: Boolean; out RetValue: QWord): Boolean;
+    function InjectCall(MethodAddr, SelfPtr: UInt64;
+      ManagedReturn: Boolean; out RetValue: UInt64): Boolean;
 
     function SendInterrupt: Boolean;
 
     { Read the load base address from /proc/<pid>/maps for PIE/ASLR support.
       Returns the start address of the first executable mapping matching
       BinaryPath. Returns 0 if not found or on error. }
-    function GetLoadBase(const BinaryPath: String): QWord;
-    function GetTLSBase: QWord;
+    function GetLoadBase(const BinaryPath: String): UInt64;
+    function GetTLSBase: UInt64;
 
-    property PID: Integer read FPID;
+    property PID: Int read FPID;
     property IsAttached: Boolean read FAttached;
     property RedirectChildIO: Boolean read FRedirectChildIO write FRedirectChildIO;
   end;
@@ -210,23 +208,23 @@ const
   SIGWINCH  = 28;
 
 { External ptrace function }
-function ptrace(request: cInt; pid: TPid; addr: Pointer; data: Pointer): cLong; cdecl; external 'c' name 'ptrace';
+function ptrace(request: Int32; pid: TPid; addr: Pointer; data: Pointer): Int64; cdecl; external 'c' name 'ptrace';
 
 { C errno — ptrace is linked from libc, so it sets the C errno, not FPC's internal one }
-function __errno_location: PLongInt; cdecl; external 'c' name '__errno_location';
+function __errno_location: PInt32; cdecl; external 'c' name '__errno_location';
 
 { Signal one thread of a thread group }
-function c_tgkill(tgid, tid: TPid; sig: cInt): cInt; cdecl; external 'c' name 'tgkill';
+function c_tgkill(tgid, tid: TPid; sig: Int32): Int32; cdecl; external 'c' name 'tgkill';
 
 { External setpgid function }
-function c_setpgid(pid: TPid; pgid: TPid): cInt; cdecl; external 'c' name 'setpgid';
+function c_setpgid(pid: TPid; pgid: TPid): Int32; cdecl; external 'c' name 'setpgid';
 
 var
   { Ctrl+C support: unit-level state for SIGINT handler }
   gWaitingPID: TPid = -1;           { PID of tracee we are blocked waiting on; -1 = not waiting }
   gUserInterrupted: Boolean = False; { Set True by SIGINT handler }
 
-procedure HandleSIGINT(Sig: cInt); cdecl;
+procedure HandleSIGINT(Sig: Int32); cdecl;
 begin
   gUserInterrupted := True;
   if gWaitingPID > 0 then
@@ -237,10 +235,10 @@ end;
 
 constructor TLinuxPtraceAdapter.Create;
 var
-  I: Integer;
+  I: Int;
   SigAct, OldAct: SigActionRec;
 begin
-  inherited Create;
+  inherited Create();
   FPID := -1;
   FAttached := False;
   FLastBreakpointAddr := 0;
@@ -260,11 +258,11 @@ end;
 destructor TLinuxPtraceAdapter.Destroy;
 begin
   if FAttached then
-    Detach;
-  inherited Destroy;
+    Detach();
+  inherited Destroy();
 end;
 
-function TLinuxPtraceAdapter.IsStopSignal(Sig: Integer): Boolean;
+function TLinuxPtraceAdapter.IsStopSignal(Sig: Int): Boolean;
 begin
   { Signals that indicate a real problem — stop and report to user }
   case Sig of
@@ -275,7 +273,7 @@ begin
   end;
 end;
 
-function TLinuxPtraceAdapter.SignalName(Sig: Integer): String;
+function TLinuxPtraceAdapter.SignalName(Sig: Int): String;
 begin
   case Sig of
     SIGHUP:   Result := 'SIGHUP';
@@ -302,10 +300,10 @@ end;
 function TLinuxPtraceAdapter.Launch(const BinaryPath: String): Boolean;
 var
   ChildPID: TPid;
-  Status: cInt;
+  Status: Int32;
   Args: array of PChar;
-  I: Integer;
-  NullFD: cInt;
+  I: Int;
+  NullFD: Int32;
 begin
   Result := False;
 
@@ -325,7 +323,7 @@ begin
     WriteLn(StdErr, '[INFO] Launching program: ', BinaryPath);
 
   // Fork a child process
-  ChildPID := FpFork;
+  ChildPID := FpFork();
 
   if ChildPID = -1 then
   begin
@@ -401,7 +399,7 @@ begin
     FAttached := True;
     { Trace every thread the program creates: each is attached as it is
       cloned and starts with a SIGSTOP. }
-    if ptrace(PTRACE_SETOPTIONS, ChildPID, nil, Pointer(PtrUInt(PTRACE_O_TRACECLONE))) = -1 then
+    if ptrace(PTRACE_SETOPTIONS, ChildPID, nil, Pointer(UInt64(PTRACE_O_TRACECLONE))) = -1 then
       WriteLn(StdErr, '[WARN] Failed to trace new threads: ', SysErrorMessage(FpGetErrno()));
     SetLength(FThreads, 0);
     AddThread(ChildPID, False);
@@ -416,10 +414,11 @@ begin
   end;
 end;
 
-function TLinuxPtraceAdapter.Attach(PID: Integer): Boolean;
+function TLinuxPtraceAdapter.Attach(PID: Int): Boolean;
 var
-  Status: cInt;
-  SR: TSearchRec;
+  Status: Int32;
+  Entries: TList<TDirEntry>;
+  I: Int;
   Tid: TPid;
   Added: Boolean;
 begin
@@ -439,10 +438,16 @@ begin
     /proc/<pid>/task, and scan again until no new one has appeared. }
   repeat
     Added := False;
-    if FindFirst('/proc/' + IntToStr(PID) + '/task/*', faDirectory, SR) = 0 then
+    try
+      Entries := ListDirectory('/proc/' + IntToStr(PID) + '/task');
+    except
+      Entries := nil;
+    end;
+    if Entries <> nil then
     begin
-      repeat
-        Tid := StrToIntDef(SR.Name, -1);
+      for I := 0 to Entries.Count - 1 do
+      begin
+        Tid := StrToIntDef(Entries[I].Name, -1);
         if (Tid > 0) and (ThreadIndex(Tid) < 0) then
         begin
           if ptrace(PTRACE_ATTACH, Tid, nil, nil) = -1 then
@@ -451,7 +456,6 @@ begin
             begin
               WriteLn(StdErr, '[ERROR] Failed to attach to process ', PID, ': ',
                       SysErrorMessage(FpGetErrno()));
-              FindClose(SR);
               FPID := -1;
               FTid := -1;
               Exit;
@@ -460,12 +464,11 @@ begin
           end;
           if FpWaitPid(Tid, @Status, WAIT_ALL) = -1 then
             Continue;
-          ptrace(PTRACE_SETOPTIONS, Tid, nil, Pointer(PtrUInt(PTRACE_O_TRACECLONE)));
+          ptrace(PTRACE_SETOPTIONS, Tid, nil, Pointer(UInt64(PTRACE_O_TRACECLONE)));
           AddThread(Tid, False);
           Added := True;
         end;
-      until FindNext(SR) <> 0;
-      FindClose(SR);
+      end;
     end;
   until not Added;
 
@@ -474,7 +477,7 @@ begin
     WriteLn(StdErr, '[ERROR] Failed to attach to process ', PID);
     for Tid := 0 to High(FThreads) do
       ptrace(PTRACE_DETACH, FThreads[Tid].Tid, nil, nil);
-    ProcessGone;
+    ProcessGone();
     Exit;
   end;
 
@@ -485,7 +488,7 @@ end;
 
 function TLinuxPtraceAdapter.Detach: Boolean;
 var
-  I, R: Integer;
+  I, R: Int;
 begin
   Result := False;
 
@@ -497,7 +500,7 @@ begin
 
   { Every thread must be stopped, with no SIGSTOP of ours still pending:
     one delivered after the detach would stop the whole program. }
-  StopOtherThreads;
+  StopOtherThreads();
 
   // Remove all breakpoints before detaching
   if Length(FBreakpoints) > 0 then
@@ -528,9 +531,9 @@ begin
 
   for I := 0 to High(FThreads) do
     if FThreads[I].Tid <> FPID then
-      ptrace(PTRACE_DETACH, FThreads[I].Tid, nil, Pointer(PtrUInt(FThreads[I].PendingSig)));
+      ptrace(PTRACE_DETACH, FThreads[I].Tid, nil, Pointer(UInt64(FThreads[I].PendingSig)));
   I := ThreadIndex(FPID);
-  if (I >= 0) and (ptrace(PTRACE_DETACH, FPID, nil, Pointer(PtrUInt(FThreads[I].PendingSig))) = -1) then
+  if (I >= 0) and (ptrace(PTRACE_DETACH, FPID, nil, Pointer(UInt64(FThreads[I].PendingSig))) = -1) then
   begin
     WriteLn(StdErr, '[ERROR] Failed to detach from process: ', SysErrorMessage(FpGetErrno()));
     Exit;
@@ -539,15 +542,15 @@ begin
   if gVerbose then
     WriteLn(StdErr, '[INFO] Detached from PID ', FPID);
   FAttached := False;
-  ProcessGone;
+  ProcessGone();
   Result := True;
 end;
 
 { Threads }
 
-function TLinuxPtraceAdapter.ThreadIndex(ATid: TPid): Integer;
+function TLinuxPtraceAdapter.ThreadIndex(ATid: TPid): Int;
 var
-  I: Integer;
+  I: Int;
 begin
   for I := 0 to High(FThreads) do
     if FThreads[I].Tid = ATid then
@@ -555,7 +558,7 @@ begin
   Result := -1;
 end;
 
-function TLinuxPtraceAdapter.AddThread(ATid: TPid; ARunning: Boolean): Integer;
+function TLinuxPtraceAdapter.AddThread(ATid: TPid; ARunning: Boolean): Int;
 begin
   Result := Length(FThreads);
   SetLength(FThreads, Result + 1);
@@ -572,7 +575,7 @@ end;
 
 procedure TLinuxPtraceAdapter.RemoveThread(ATid: TPid);
 var
-  I, J: Integer;
+  I, J: Int;
 begin
   I := ThreadIndex(ATid);
   if I < 0 then
@@ -595,17 +598,17 @@ begin
   SetLength(FThreads, 0);
 end;
 
-function TLinuxPtraceAdapter.WriteDebugRegisterTo(ATid: TPid; RegIndex: Integer;
-  Value: QWord): Boolean;
+function TLinuxPtraceAdapter.WriteDebugRegisterTo(ATid: TPid; RegIndex: Int;
+  Value: UInt64): Boolean;
 begin
   Result := ptrace(PTRACE_POKEUSER, ATid,
-    Pointer(PtrUInt(DR_OFFSET_BASE + RegIndex * 8)),
-    Pointer(PtrUInt(Value))) <> -1;
+    Pointer(UInt64(DR_OFFSET_BASE + RegIndex * 8)),
+    Pointer(UInt64(Value))) <> -1;
 end;
 
-procedure TLinuxPtraceAdapter.SetupThread(Idx: Integer);
+procedure TLinuxPtraceAdapter.SetupThread(Idx: Int);
 var
-  Slot: Integer;
+  Slot: Int;
 begin
   FThreads[Idx].NeedsSetup := False;
   if FDR7 = 0 then
@@ -617,7 +620,7 @@ begin
   WriteDebugRegisterTo(FThreads[Idx].Tid, 7, FDR7);
 end;
 
-function TLinuxPtraceAdapter.WaitAny(out Status: cInt): TPid;
+function TLinuxPtraceAdapter.WaitAny(out Status: Int32): TPid;
 begin
   gWaitingPID := FPID;
   Result := FpWaitPid(-1, @Status, WAIT_ALL);
@@ -629,9 +632,9 @@ end;
 { Wait until ATid reports, or the process ends (the main thread's exit is
   returned whatever ATid is).  Every other thread's report on the way is
   recorded: an exit, a new thread's first stop, a clone. }
-function TLinuxPtraceAdapter.WaitThread(ATid: TPid; out Status: cInt): TPid;
+function TLinuxPtraceAdapter.WaitThread(ATid: TPid; out Status: Int32): TPid;
 var
-  Idx: Integer;
+  Idx: Int;
 begin
   repeat
     Result := WaitAny(Status);
@@ -657,7 +660,7 @@ end;
   report a SIGSTOP as its first stop (which may have been seen first). }
 procedure TLinuxPtraceAdapter.NoteClone(AParent: TPid);
 var
-  Msg: culong;
+  Msg: UInt64;
 begin
   Msg := 0;
   if ptrace(PTRACE_GETEVENTMSG, AParent, nil, @Msg) = -1 then
@@ -670,13 +673,13 @@ end;
   stopped until the others are resumed.  A breakpoint it hit is undone (its
   PC goes back onto the INT3, to be hit again on resuming); any other stop
   worth reporting is kept for the next Continue. }
-procedure TLinuxPtraceAdapter.CollectStop(Idx: Integer; Status: cInt);
+procedure TLinuxPtraceAdapter.CollectStop(Idx: Int; Status: Int32);
 var
-  Sig: Integer;
-  DR6: QWord;
+  Sig: Int;
+  DR6: UInt64;
   Regs: TRegisters;
   SaveTid: TPid;
-  Bp: Integer;
+  Bp: Int;
 begin
   FThreads[Idx].Running := False;
   if (Status shr 16) = PTRACE_EVENT_CLONE then
@@ -734,10 +737,10 @@ end;
   that SIGSTOP now, so it cannot stop the thread (or, after a detach, the
   whole program) later.  A pending signal is delivered before the thread
   runs any instruction, so resuming it just reaches the stop. }
-procedure TLinuxPtraceAdapter.FlushStopSignal(Idx: Integer);
+procedure TLinuxPtraceAdapter.FlushStopSignal(Idx: Int);
 var
-  Status: cInt;
-  Sig: Integer;
+  Status: Int32;
+  Sig: Int;
   Tid: TPid;
 begin
   Tid := FThreads[Idx].Tid;
@@ -766,9 +769,9 @@ end;
   as the FreeBSD and macOS kernels do by themselves. }
 procedure TLinuxPtraceAdapter.StopOtherThreads;
 var
-  I: Integer;
+  I: Int;
   W: TPid;
-  Status: cInt;
+  Status: Int32;
   AnyRunning: Boolean;
 begin
   for I := 0 to High(FThreads) do
@@ -805,7 +808,7 @@ end;
 
 procedure TLinuxPtraceAdapter.ResumeAllThreads;
 var
-  I: Integer;
+  I: Int;
 begin
   for I := 0 to High(FThreads) do
     if not FThreads[I].Running then
@@ -813,7 +816,7 @@ begin
       if FThreads[I].NeedsSetup then
         SetupThread(I);
       if ptrace(PTRACE_CONT, FThreads[I].Tid, nil,
-                Pointer(PtrUInt(FThreads[I].PendingSig))) <> -1 then
+                Pointer(UInt64(FThreads[I].PendingSig))) <> -1 then
       begin
         FThreads[I].Running := True;
         FThreads[I].PendingSig := 0;
@@ -822,10 +825,10 @@ begin
 end;
 
 { Report the stop of the current thread (FTid), all threads stopped. }
-function TLinuxPtraceAdapter.ReportStop(Sig: Integer; DR6: QWord): Boolean;
+function TLinuxPtraceAdapter.ReportStop(Sig: Int; DR6: UInt64): Boolean;
 var
   Regs: TRegisters;
-  WatchSlot: Integer;
+  WatchSlot: Int;
 begin
   Result := True;
   if Sig = SIGTRAP then
@@ -855,7 +858,7 @@ begin
       if gVerbose then
         WriteLn(StdErr, '[DEBUG] Hardware watchpoint hit: slot ', WatchSlot);
     end
-    else if not HandleBreakpointHit then
+    else if not HandleBreakpointHit() then
     begin
       WriteLn(StdErr, '[ERROR] Failed to handle breakpoint');
       Result := False;
@@ -878,13 +881,13 @@ end;
 
 function TLinuxPtraceAdapter.Resume: Boolean;
 var
-  Status: cInt;
+  Status: Int32;
   W: TPid;
-  DR6: QWord;
+  DR6: UInt64;
   Regs: TRegisters;
-  Sig: Integer;
+  Sig: Int;
   Stepped: Boolean;
-  BpIdx, Idx, I: Integer;
+  BpIdx, Idx, I: Int;
 begin
   Result := False;
   FLastFiredWatchpoint := -1;
@@ -935,14 +938,14 @@ begin
       if WIFEXITED(Status) then
       begin
         WriteLn(StdErr, '[INFO] Process exited with code ', WEXITSTATUS(Status));
-        ProcessGone;
+        ProcessGone();
         Exit(True);
       end;
       if WIFSIGNALED(Status) then
       begin
         WriteLn(StdErr, '[INFO] Process terminated by signal ',
                 SignalName(WTERMSIG(Status)), ' (', WTERMSIG(Status), ')');
-        ProcessGone;
+        ProcessGone();
         Exit(True);
       end;
       Sig := WSTOPSIG(Status);
@@ -989,7 +992,7 @@ begin
     end;
   end;
 
-  ResumeAllThreads;
+  ResumeAllThreads();
   gUserInterrupted := False;
 
   { Wait for a stop worth reporting; threads come and go meanwhile. }
@@ -1011,7 +1014,7 @@ begin
       else
         WriteLn(StdErr, '[INFO] Process terminated by signal ',
                 SignalName(WTERMSIG(Status)), ' (', WTERMSIG(Status), ')');
-      ProcessGone;
+      ProcessGone();
       Exit(True);
     end;
     if not WIFSTOPPED(Status) then
@@ -1056,7 +1059,7 @@ begin
         // Clear DR6 status to prevent stale triggers
         WriteDebugRegister(6, 0);
       end;
-      StopOtherThreads;
+      StopOtherThreads();
       if gVerbose and (Length(FThreads) > 1) then
         WriteLn(StdErr, '[DEBUG] Stopped in thread ', FTid, ' (', Length(FThreads), ' threads)');
       Exit(ReportStop(Sig, DR6));
@@ -1065,7 +1068,7 @@ begin
     // Benign signal — re-inject and continue waiting
     if gVerbose then
       WriteLn(StdErr, '[DEBUG] Passing through ', SignalName(Sig), ' to process');
-    if ptrace(PTRACE_CONT, W, nil, Pointer(PtrUInt(Sig))) <> -1 then
+    if ptrace(PTRACE_CONT, W, nil, Pointer(UInt64(Sig))) <> -1 then
       FThreads[Idx].Running := True;
   end;
 end;
@@ -1073,9 +1076,9 @@ end;
 function TLinuxPtraceAdapter.Step: Boolean;
 var
   Regs: TRegisters;
-  Status: cInt;
+  Status: Int32;
   WaitResult: TPid;
-  Sig: Integer;
+  Sig: Int;
   SignalToDeliver: Pointer;
   HaveStatus, Done: Boolean;
 begin
@@ -1122,14 +1125,14 @@ begin
       begin
         { The thread being stepped ended: carry on with the others }
         RemoveThread(WaitResult);
-        Exit(Continue);
+        Exit(Resume());
       end;
       if WIFEXITED(Status) then
         WriteLn(StdErr, '[INFO] Process exited during step with code ', WEXITSTATUS(Status))
       else
         WriteLn(StdErr, '[INFO] Process terminated during step by signal ',
                 SignalName(WTERMSIG(Status)), ' (', WTERMSIG(Status), ')');
-      ProcessGone;
+      ProcessGone();
       Exit(True);
     end;
 
@@ -1185,20 +1188,20 @@ begin
         if gVerbose then
           WriteLn(StdErr, '[DEBUG] Passing through ', SignalName(Sig),
                   ' during step');
-        SignalToDeliver := Pointer(PtrUInt(Sig));
+        SignalToDeliver := Pointer(UInt64(Sig));
       end;
     end;
   until Done;
   Result := True;
 end;
 
-function TLinuxPtraceAdapter.ReadMemory(Address: QWord; Size: Cardinal; out Buffer): Boolean;
+function TLinuxPtraceAdapter.ReadMemory(Address: UInt64; Size: UInt32; Buffer: Pointer): Boolean;
 var
   P: PByte;
-  I: Cardinal;
-  Data: cLong;
-  BytesToCopy: Cardinal;
-  Offset: Cardinal;
+  I: UInt32;
+  Data: Int64;
+  BytesToCopy: UInt32;
+  Offset: UInt32;
 begin
   Result := False;
 
@@ -1208,42 +1211,42 @@ begin
     Exit;
   end;
 
-  P := @Buffer;
+  P := Buffer;
   Offset := 0;
 
   // ptrace reads word-sized chunks (8 bytes on x86_64, 4 bytes on i386)
   while Offset < Size do
   begin
     // Read a word from the process memory
-    __errno_location^ := 0;
-    Data := ptrace(PTRACE_PEEKDATA, FTid, Pointer(PtrUInt(Address + Offset)), nil);
+    __errno_location()^ := 0;
+    Data := ptrace(PTRACE_PEEKDATA, FTid, Pointer(UInt64(Address + Offset)), nil);
 
-    if (Data = -1) and (__errno_location^ <> 0) then
+    if (Data = -1) and (__errno_location()^ <> 0) then
     begin
       WriteLn(StdErr, '[ERROR] Failed to read memory at $', IntToHex(Address + Offset, 16),
-              ': ', SysErrorMessage(__errno_location^));
+              ': ', SysErrorMessage(__errno_location()^));
       Exit;
     end;
 
     // Determine how many bytes to copy from this word
-    BytesToCopy := SizeOf(cLong);
+    BytesToCopy := SizeOf(Int64);
     if Offset + BytesToCopy > Size then
       BytesToCopy := Size - Offset;
 
     // Copy the data
-    Move(Data, P[Offset], BytesToCopy);
-    Inc(Offset, SizeOf(cLong));
+    Move(Data, (P + Offset)^, BytesToCopy);
+    Inc(Offset, SizeOf(Int64));
   end;
 
   Result := True;
 end;
 
-function TLinuxPtraceAdapter.WriteMemory(Address: QWord; Size: Cardinal; const Buffer): Boolean;
+function TLinuxPtraceAdapter.WriteMemory(Address: UInt64; Size: UInt32; Buffer: Pointer): Boolean;
 var
   P: PByte;
-  I: Cardinal;
-  Data: cLong;
-  Offset: Cardinal;
+  I: UInt32;
+  Data: Int64;
+  Offset: UInt32;
 begin
   Result := False;
 
@@ -1253,42 +1256,42 @@ begin
     Exit;
   end;
 
-  P := @Buffer;
+  P := Buffer;
   Offset := 0;
 
   // ptrace writes word-sized chunks
   while Offset < Size do
   begin
     // For partial writes at the end, we need to read-modify-write
-    if Offset + SizeOf(cLong) > Size then
+    if Offset + SizeOf(Int64) > Size then
     begin
       // Read existing data
-      __errno_location^ := 0;
-      Data := ptrace(PTRACE_PEEKDATA, FTid, Pointer(PtrUInt(Address + Offset)), nil);
-      if (Data = -1) and (__errno_location^ <> 0) then
+      __errno_location()^ := 0;
+      Data := ptrace(PTRACE_PEEKDATA, FTid, Pointer(UInt64(Address + Offset)), nil);
+      if (Data = -1) and (__errno_location()^ <> 0) then
       begin
-        WriteLn(StdErr, '[ERROR] Failed to read memory for partial write: ', SysErrorMessage(__errno_location^));
+        WriteLn(StdErr, '[ERROR] Failed to read memory for partial write: ', SysErrorMessage(__errno_location()^));
         Exit;
       end;
 
       // Modify only the bytes we want to change
-      Move(P[Offset], Data, Size - Offset);
+      Move((P + Offset)^, Data, Size - Offset);
     end
     else
     begin
       // Full word write
-      Move(P[Offset], Data, SizeOf(cLong));
+      Move((P + Offset)^, Data, SizeOf(Int64));
     end;
 
     // Write the word
-    if ptrace(PTRACE_POKEDATA, FTid, Pointer(PtrUInt(Address + Offset)), Pointer(Data)) = -1 then
+    if ptrace(PTRACE_POKEDATA, FTid, Pointer(UInt64(Address + Offset)), Pointer(Data)) = -1 then
     begin
       WriteLn(StdErr, '[ERROR] Failed to write memory at $', IntToHex(Address + Offset, 16),
-              ': ', SysErrorMessage(__errno_location^));
+              ': ', SysErrorMessage(__errno_location()^));
       Exit;
     end;
 
-    Inc(Offset, SizeOf(cLong));
+    Inc(Offset, SizeOf(Int64));
   end;
 
   Result := True;
@@ -1327,33 +1330,33 @@ function TLinuxPtraceAdapter.GetRegisters(out Regs: TRegisters): Boolean;
 {$IFDEF CPUX86_64}
 type
   user_regs_struct = record
-    r15: QWord;
-    r14: QWord;
-    r13: QWord;
-    r12: QWord;
-    rbp: QWord;
-    rbx: QWord;
-    r11: QWord;
-    r10: QWord;
-    r9: QWord;
-    r8: QWord;
-    rax: QWord;
-    rcx: QWord;
-    rdx: QWord;
-    rsi: QWord;
-    rdi: QWord;
-    orig_rax: QWord;
-    rip: QWord;
-    cs: QWord;
-    eflags: QWord;
-    rsp: QWord;
-    ss: QWord;
-    fs_base: QWord;
-    gs_base: QWord;
-    ds: QWord;
-    es: QWord;
-    fs: QWord;
-    gs: QWord;
+    r15: UInt64;
+    r14: UInt64;
+    r13: UInt64;
+    r12: UInt64;
+    rbp: UInt64;
+    rbx: UInt64;
+    r11: UInt64;
+    r10: UInt64;
+    r9: UInt64;
+    r8: UInt64;
+    rax: UInt64;
+    rcx: UInt64;
+    rdx: UInt64;
+    rsi: UInt64;
+    rdi: UInt64;
+    orig_rax: UInt64;
+    rip: UInt64;
+    cs: UInt64;
+    eflags: UInt64;
+    rsp: UInt64;
+    ss: UInt64;
+    fs_base: UInt64;
+    gs_base: UInt64;
+    ds: UInt64;
+    es: UInt64;
+    fs: UInt64;
+    gs: UInt64;
   end;
 var
   KernelRegs: user_regs_struct;
@@ -1361,23 +1364,23 @@ var
 {$IFDEF CPUI386}
 type
   user_regs_struct = record
-    ebx: Cardinal;
-    ecx: Cardinal;
-    edx: Cardinal;
-    esi: Cardinal;
-    edi: Cardinal;
-    ebp: Cardinal;
-    eax: Cardinal;
-    xds: Cardinal;
-    xes: Cardinal;
-    xfs: Cardinal;
-    xgs: Cardinal;
-    orig_eax: Cardinal;
-    eip: Cardinal;
-    xcs: Cardinal;
-    eflags: Cardinal;
-    esp: Cardinal;
-    xss: Cardinal;
+    ebx: UInt32;
+    ecx: UInt32;
+    edx: UInt32;
+    esi: UInt32;
+    edi: UInt32;
+    ebp: UInt32;
+    eax: UInt32;
+    xds: UInt32;
+    xes: UInt32;
+    xfs: UInt32;
+    xgs: UInt32;
+    orig_eax: UInt32;
+    eip: UInt32;
+    xcs: UInt32;
+    eflags: UInt32;
+    esp: UInt32;
+    xss: UInt32;
   end;
 var
   KernelRegs: user_regs_struct;
@@ -1440,33 +1443,33 @@ function TLinuxPtraceAdapter.SetRegisters(const Regs: TRegisters): Boolean;
 {$IFDEF CPUX86_64}
 type
   user_regs_struct = record
-    r15: QWord;
-    r14: QWord;
-    r13: QWord;
-    r12: QWord;
-    rbp: QWord;
-    rbx: QWord;
-    r11: QWord;
-    r10: QWord;
-    r9: QWord;
-    r8: QWord;
-    rax: QWord;
-    rcx: QWord;
-    rdx: QWord;
-    rsi: QWord;
-    rdi: QWord;
-    orig_rax: QWord;
-    rip: QWord;
-    cs: QWord;
-    eflags: QWord;
-    rsp: QWord;
-    ss: QWord;
-    fs_base: QWord;
-    gs_base: QWord;
-    ds: QWord;
-    es: QWord;
-    fs: QWord;
-    gs: QWord;
+    r15: UInt64;
+    r14: UInt64;
+    r13: UInt64;
+    r12: UInt64;
+    rbp: UInt64;
+    rbx: UInt64;
+    r11: UInt64;
+    r10: UInt64;
+    r9: UInt64;
+    r8: UInt64;
+    rax: UInt64;
+    rcx: UInt64;
+    rdx: UInt64;
+    rsi: UInt64;
+    rdi: UInt64;
+    orig_rax: UInt64;
+    rip: UInt64;
+    cs: UInt64;
+    eflags: UInt64;
+    rsp: UInt64;
+    ss: UInt64;
+    fs_base: UInt64;
+    gs_base: UInt64;
+    ds: UInt64;
+    es: UInt64;
+    fs: UInt64;
+    gs: UInt64;
   end;
 var
   KernelRegs: user_regs_struct;
@@ -1474,23 +1477,23 @@ var
 {$IFDEF CPUI386}
 type
   user_regs_struct = record
-    ebx: Cardinal;
-    ecx: Cardinal;
-    edx: Cardinal;
-    esi: Cardinal;
-    edi: Cardinal;
-    ebp: Cardinal;
-    eax: Cardinal;
-    xds: Cardinal;
-    xes: Cardinal;
-    xfs: Cardinal;
-    xgs: Cardinal;
-    orig_eax: Cardinal;
-    eip: Cardinal;
-    xcs: Cardinal;
-    eflags: Cardinal;
-    esp: Cardinal;
-    xss: Cardinal;
+    ebx: UInt32;
+    ecx: UInt32;
+    edx: UInt32;
+    esi: UInt32;
+    edi: UInt32;
+    ebp: UInt32;
+    eax: UInt32;
+    xds: UInt32;
+    xes: UInt32;
+    xfs: UInt32;
+    xgs: UInt32;
+    orig_eax: UInt32;
+    eip: UInt32;
+    xcs: UInt32;
+    eflags: UInt32;
+    esp: UInt32;
+    xss: UInt32;
   end;
 var
   KernelRegs: user_regs_struct;
@@ -1563,9 +1566,9 @@ end;
 function TLinuxPtraceAdapter.HandleBreakpointHit: Boolean;
 var
   Regs: TRegisters;
-  BreakpointAddr: QWord;
-  Idx: Integer;
-  Status: cInt;
+  BreakpointAddr: UInt64;
+  Idx: Int;
+  Status: Int32;
 begin
   Result := False;
 
@@ -1628,11 +1631,11 @@ begin
 end;
 
 function TLinuxPtraceAdapter.StepOverBreakpointAtPC(out Stepped: Boolean;
-  out Status: cInt): Boolean;
+  out Status: Int32): Boolean;
 var
   Regs: TRegisters;
-  PC: QWord;
-  Idx: Integer;
+  PC: UInt64;
+  Idx: Int;
   W: TPid;
 begin
   Result := False;
@@ -1650,7 +1653,7 @@ begin
   if (Idx < 0) or not FBreakpoints[Idx].Active then
     Exit(True);
 
-  if ptrace(PTRACE_POKEDATA, FTid, Pointer(PtrUInt(PC)),
+  if ptrace(PTRACE_POKEDATA, FTid, Pointer(UInt64(PC)),
             Pointer(FBreakpoints[Idx].OriginalData)) = -1 then
   begin
     WriteLn(StdErr, '[ERROR] Failed to restore original instruction');
@@ -1670,8 +1673,8 @@ begin
     { Only this thread ended: put the INT3 back and carry on }
     RemoveThread(W);
     Stepped := False;
-    if ptrace(PTRACE_POKEDATA, FTid, Pointer(PtrUInt(PC)),
-              Pointer(FBreakpoints[Idx].OriginalData and not cLong($FF) or $CC)) = -1 then
+    if ptrace(PTRACE_POKEDATA, FTid, Pointer(UInt64(PC)),
+              Pointer(FBreakpoints[Idx].OriginalData and not Int64($FF) or $CC)) = -1 then
       Exit;
     Exit(True);
   end;
@@ -1680,8 +1683,8 @@ begin
 
   { Clear DR6 in case the stepped instruction triggered a watchpoint }
   WriteDebugRegister(6, 0);
-  if ptrace(PTRACE_POKEDATA, FTid, Pointer(PtrUInt(PC)),
-            Pointer(FBreakpoints[Idx].OriginalData and not cLong($FF) or $CC)) = -1 then
+  if ptrace(PTRACE_POKEDATA, FTid, Pointer(UInt64(PC)),
+            Pointer(FBreakpoints[Idx].OriginalData and not Int64($FF) or $CC)) = -1 then
   begin
     WriteLn(StdErr, '[ERROR] Failed to re-insert breakpoint');
     Exit;
@@ -1689,9 +1692,9 @@ begin
   Result := True;
 end;
 
-function TLinuxPtraceAdapter.FindBreakpoint(Address: QWord): Integer;
+function TLinuxPtraceAdapter.FindBreakpoint(Address: UInt64): Int;
 var
-  I: Integer;
+  I: Int;
 begin
   Result := -1;
   for I := 0 to High(FBreakpoints) do
@@ -1701,9 +1704,9 @@ begin
   end;
 end;
 
-function TLinuxPtraceAdapter.GetOriginalData(Address: QWord): cLong;
+function TLinuxPtraceAdapter.GetOriginalData(Address: UInt64): Int64;
 var
-  Idx: Integer;
+  Idx: Int;
 begin
   Result := 0;
   Idx := FindBreakpoint(Address);
@@ -1711,12 +1714,12 @@ begin
     Result := FBreakpoints[Idx].OriginalData;
 end;
 
-function TLinuxPtraceAdapter.SetBreakpoint(Address: QWord): Boolean;
+function TLinuxPtraceAdapter.SetBreakpoint(Address: UInt64): Boolean;
 var
-  Data: cLong;
-  ModifiedData: cLong;
+  Data: Int64;
+  ModifiedData: Int64;
   Trap: Byte;
-  Idx: Integer;
+  Idx: Int;
   BpInfo: TBreakpointInfo;
 begin
   Result := False;
@@ -1743,7 +1746,7 @@ begin
       ModifiedData := FBreakpoints[Idx].OriginalData;
       Move(Trap, ModifiedData, 1);
 
-      if ptrace(PTRACE_POKEDATA, FTid, Pointer(PtrUInt(Address)), Pointer(ModifiedData)) = -1 then
+      if ptrace(PTRACE_POKEDATA, FTid, Pointer(UInt64(Address)), Pointer(ModifiedData)) = -1 then
       begin
         WriteLn(StdErr, '[ERROR] Failed to reactivate breakpoint: ', SysErrorMessage(FpGetErrno()));
         Exit(False);
@@ -1757,7 +1760,7 @@ begin
   end;
 
   // Read current instruction
-  Data := ptrace(PTRACE_PEEKDATA, FTid, Pointer(PtrUInt(Address)), nil);
+  Data := ptrace(PTRACE_PEEKDATA, FTid, Pointer(UInt64(Address)), nil);
   if (Data = -1) and (FpGetErrno() <> 0) then
   begin
     WriteLn(StdErr, '[ERROR] Failed to read memory for breakpoint: ', SysErrorMessage(FpGetErrno()));
@@ -1775,7 +1778,7 @@ begin
   Move(Trap, ModifiedData, 1);
 
   // Write breakpoint
-  if ptrace(PTRACE_POKEDATA, FTid, Pointer(PtrUInt(Address)), Pointer(ModifiedData)) = -1 then
+  if ptrace(PTRACE_POKEDATA, FTid, Pointer(UInt64(Address)), Pointer(ModifiedData)) = -1 then
   begin
     WriteLn(StdErr, '[ERROR] Failed to set breakpoint: ', SysErrorMessage(FpGetErrno()));
     Exit;
@@ -1790,9 +1793,9 @@ begin
   Result := True;
 end;
 
-function TLinuxPtraceAdapter.RemoveBreakpoint(Address: QWord): Boolean;
+function TLinuxPtraceAdapter.RemoveBreakpoint(Address: UInt64): Boolean;
 var
-  Idx: Integer;
+  Idx: Int;
 begin
   Result := False;
 
@@ -1817,7 +1820,7 @@ begin
   end;
 
   // Restore original instruction
-  if ptrace(PTRACE_POKEDATA, FTid, Pointer(PtrUInt(Address)),
+  if ptrace(PTRACE_POKEDATA, FTid, Pointer(UInt64(Address)),
             Pointer(FBreakpoints[Idx].OriginalData)) = -1 then
   begin
     WriteLn(StdErr, '[ERROR] Failed to remove breakpoint: ', SysErrorMessage(FpGetErrno()));
@@ -1832,7 +1835,7 @@ begin
   Result := True;
 end;
 
-function TLinuxPtraceAdapter.GetCurrentAddress: QWord;
+function TLinuxPtraceAdapter.GetCurrentAddress: UInt64;
 var
   Regs: TRegisters;
 begin
@@ -1855,7 +1858,7 @@ begin
   {$ENDIF}
 end;
 
-function TLinuxPtraceAdapter.GetFrameBasePointer: QWord;
+function TLinuxPtraceAdapter.GetFrameBasePointer: UInt64;
 var
   Regs: TRegisters;
 begin
@@ -1878,19 +1881,19 @@ begin
   {$ENDIF}
 end;
 
-function TLinuxPtraceAdapter.GetLastBreakpointAddress: QWord;
+function TLinuxPtraceAdapter.GetLastBreakpointAddress: UInt64;
 begin
   Result := FLastBreakpointAddr;
 end;
 
-function TLinuxPtraceAdapter.GetLastBreakpointRBP: QWord;
+function TLinuxPtraceAdapter.GetLastBreakpointRBP: UInt64;
 begin
   Result := FLastBreakpointRBP;
 end;
 
 function TLinuxPtraceAdapter.SetCommandLineArgs(const Args: array of String): Boolean;
 var
-  I: Integer;
+  I: Int;
 begin
   { Store the command-line arguments }
   SetLength(FCommandLineArgs, Length(Args));
@@ -1905,17 +1908,17 @@ end;
 
 { Debug register access helpers }
 
-function TLinuxPtraceAdapter.ReadDebugRegister(RegIndex: Integer): QWord;
+function TLinuxPtraceAdapter.ReadDebugRegister(RegIndex: Int): UInt64;
 begin
-  Result := QWord(ptrace(PTRACE_PEEKUSER, FTid,
-    Pointer(PtrUInt(DR_OFFSET_BASE + RegIndex * 8)), nil));
+  Result := UInt64(ptrace(PTRACE_PEEKUSER, FTid,
+    Pointer(UInt64(DR_OFFSET_BASE + RegIndex * 8)), nil));
 end;
 
 { Debug registers are per thread: a watchpoint is armed in every thread.
   A thread not yet stopped (a new one) gets them at its first stop. }
-function TLinuxPtraceAdapter.WriteDebugRegisterAll(RegIndex: Integer; Value: QWord): Boolean;
+function TLinuxPtraceAdapter.WriteDebugRegisterAll(RegIndex: Int; Value: UInt64): Boolean;
 var
-  I: Integer;
+  I: Int;
 begin
   Result := True;
   for I := 0 to High(FThreads) do
@@ -1925,21 +1928,21 @@ begin
         Result := False;
 end;
 
-function TLinuxPtraceAdapter.WriteDebugRegister(RegIndex: Integer; Value: QWord): Boolean;
+function TLinuxPtraceAdapter.WriteDebugRegister(RegIndex: Int; Value: UInt64): Boolean;
 begin
   Result := ptrace(PTRACE_POKEUSER, FTid,
-    Pointer(PtrUInt(DR_OFFSET_BASE + RegIndex * 8)),
-    Pointer(PtrUInt(Value))) <> -1;
+    Pointer(UInt64(DR_OFFSET_BASE + RegIndex * 8)),
+    Pointer(UInt64(Value))) <> -1;
 end;
 
 { Hardware watchpoints }
 
-function TLinuxPtraceAdapter.SetWatchpoint(Address: QWord; Size: Byte;
-  WatchType: TWatchpointType): Integer;
+function TLinuxPtraceAdapter.SetWatchpoint(Address: UInt64; Size: Byte;
+  WatchType: TWatchpointType): Int;
 var
-  Slot: Integer;
-  DR7, EnableBit, CondBits, LenBits: QWord;
-  LenCode, CondCode: QWord;
+  Slot: Int;
+  DR7, EnableBit, CondBits, LenBits: UInt64;
+  LenCode, CondCode: UInt64;
 begin
   Result := -1;
 
@@ -1994,7 +1997,7 @@ begin
   { Set the bits for this slot in DR7 }
   DR7 := FDR7;
 
-  EnableBit := QWord(1) shl (2 * Slot);
+  EnableBit := UInt64(1) shl (2 * Slot);
   CondBits := CondCode shl (16 + 4 * Slot);
   LenBits := LenCode shl (18 + 4 * Slot);
 
@@ -2021,9 +2024,9 @@ begin
   Result := Slot;
 end;
 
-function TLinuxPtraceAdapter.ClearWatchpoint(Slot: Integer): Boolean;
+function TLinuxPtraceAdapter.ClearWatchpoint(Slot: Int): Boolean;
 var
-  DR7, Mask: QWord;
+  DR7, Mask: UInt64;
 begin
   Result := False;
 
@@ -2042,7 +2045,7 @@ begin
 
   { Clear DR7 bits for this slot: enable (2 bits) + condition/length (4 bits) }
   DR7 := FDR7;
-  Mask := not (QWord($3) shl (2 * Slot) or QWord($F) shl (16 + 4 * Slot));
+  Mask := not (UInt64($3) shl (2 * Slot) or UInt64($F) shl (16 + 4 * Slot));
   DR7 := DR7 and Mask;
 
   if not WriteDebugRegisterAll(7, DR7) then
@@ -2064,30 +2067,30 @@ begin
   Result := True;
 end;
 
-function TLinuxPtraceAdapter.GetFiredWatchpoint: Integer;
+function TLinuxPtraceAdapter.GetFiredWatchpoint: Int;
 begin
   Result := FLastFiredWatchpoint;
 end;
 
 { Method call injection }
 
-function TLinuxPtraceAdapter.InjectCall(MethodAddr, SelfPtr: QWord;
-  ManagedReturn: Boolean; out RetValue: QWord): Boolean;
+function TLinuxPtraceAdapter.InjectCall(MethodAddr, SelfPtr: UInt64;
+  ManagedReturn: Boolean; out RetValue: UInt64): Boolean;
 {$IFDEF CPUX86_64}
 const
   MAX_ITERATIONS = 1000;  { Safety limit against infinite loops }
 var
   SavedRegs, NewRegs, RetRegs: TRegisters;
-  SentinelAddr: QWord;
+  SentinelAddr: UInt64;
   OrigByte: Byte;
-  OrigData: cLong;
-  NewRSP, ResultBufAddr: QWord;
-  ReturnAddr: QWord;
-  ZeroBuf: QWord;
-  Status: cInt;
-  Iterations: Integer;
-  StoppedAddr: QWord;
-  BpIdx: Integer;
+  OrigData: Int64;
+  NewRSP, ResultBufAddr: UInt64;
+  ReturnAddr: UInt64;
+  ZeroBuf: UInt64;
+  Status: Int32;
+  Iterations: Int;
+  StoppedAddr: UInt64;
+  BpIdx: Int;
 begin
   Result := False;
   RetValue := 0;
@@ -2108,7 +2111,7 @@ begin
   SentinelAddr := SavedRegs.PC;
 
   { 2. Save original byte at sentinel address }
-  OrigData := ptrace(PTRACE_PEEKDATA, FTid, Pointer(PtrUInt(SentinelAddr)), nil);
+  OrigData := ptrace(PTRACE_PEEKDATA, FTid, Pointer(UInt64(SentinelAddr)), nil);
   if (OrigData = -1) and (FpGetErrno() <> 0) then
   begin
     WriteLn(StdErr, '[ERROR] InjectCall: failed to read memory at sentinel');
@@ -2117,39 +2120,39 @@ begin
   OrigByte := Byte(OrigData and $FF);
 
   { 3. Write INT3 at sentinel address }
-  if ptrace(PTRACE_POKEDATA, FTid, Pointer(PtrUInt(SentinelAddr)),
-            Pointer(OrigData and cLong($FFFFFFFFFFFFFF00) or $CC)) = -1 then
+  if ptrace(PTRACE_POKEDATA, FTid, Pointer(UInt64(SentinelAddr)),
+            Pointer(OrigData and Int64($FFFFFFFFFFFFFF00) or $CC)) = -1 then
   begin
     WriteLn(StdErr, '[ERROR] InjectCall: failed to write INT3 sentinel');
     Exit;
   end;
 
   { 4. Compute new RSP — skip red zone (128 bytes), align to 16 bytes }
-  NewRSP := (SavedRegs.SP - 128 - 8) and QWord($FFFFFFFFFFFFFFF0);
+  NewRSP := (SavedRegs.SP - 128 - 8) and UInt64($FFFFFFFFFFFFFFF0);
 
   { 5. If managed return, allocate result buffer below return address }
   ResultBufAddr := 0;
   if ManagedReturn then
   begin
     ResultBufAddr := NewRSP - 8;
-    NewRSP := (NewRSP - 16) and QWord($FFFFFFFFFFFFFFF0);
+    NewRSP := (NewRSP - 16) and UInt64($FFFFFFFFFFFFFFF0);
     { Write zero to result buffer (prevents AnsiString ref-count issues) }
     ZeroBuf := 0;
-    if not WriteMemory(ResultBufAddr, 8, ZeroBuf) then
+    if not WriteMemory(ResultBufAddr, 8, @ZeroBuf) then
     begin
       WriteLn(StdErr, '[ERROR] InjectCall: failed to zero result buffer');
       { Restore sentinel }
-      ptrace(PTRACE_POKEDATA, FTid, Pointer(PtrUInt(SentinelAddr)), Pointer(OrigData));
+      ptrace(PTRACE_POKEDATA, FTid, Pointer(UInt64(SentinelAddr)), Pointer(OrigData));
       Exit;
     end;
   end;
 
   { 6. Write return address (sentinel) at [NewRSP] }
   ReturnAddr := SentinelAddr;
-  if not WriteMemory(NewRSP, 8, ReturnAddr) then
+  if not WriteMemory(NewRSP, 8, @ReturnAddr) then
   begin
     WriteLn(StdErr, '[ERROR] InjectCall: failed to write return address');
-    ptrace(PTRACE_POKEDATA, FTid, Pointer(PtrUInt(SentinelAddr)), Pointer(OrigData));
+    ptrace(PTRACE_POKEDATA, FTid, Pointer(UInt64(SentinelAddr)), Pointer(OrigData));
     Exit;
   end;
 
@@ -2164,7 +2167,7 @@ begin
   if not SetRegisters(NewRegs) then
   begin
     WriteLn(StdErr, '[ERROR] InjectCall: failed to set registers');
-    ptrace(PTRACE_POKEDATA, FTid, Pointer(PtrUInt(SentinelAddr)), Pointer(OrigData));
+    ptrace(PTRACE_POKEDATA, FTid, Pointer(UInt64(SentinelAddr)), Pointer(OrigData));
     Exit;
   end;
 
@@ -2192,7 +2195,7 @@ begin
     if WIFEXITED(Status) or WIFSIGNALED(Status) then
     begin
       WriteLn(StdErr, '[ERROR] InjectCall: process terminated during injection');
-      ProcessGone;
+      ProcessGone();
       Exit;
     end;
 
@@ -2226,15 +2229,15 @@ begin
       RetRegs.PC := StoppedAddr;
       SetRegisters(RetRegs);
       { Restore original instruction }
-      ptrace(PTRACE_POKEDATA, FTid, Pointer(PtrUInt(StoppedAddr)),
+      ptrace(PTRACE_POKEDATA, FTid, Pointer(UInt64(StoppedAddr)),
              Pointer(FBreakpoints[BpIdx].OriginalData));
       { Single-step past it }
       ptrace(PTRACE_SINGLESTEP, FTid, nil, nil);
       WaitThread(FTid, Status);
       WriteDebugRegister(6, 0);
       { Re-insert the breakpoint }
-      ptrace(PTRACE_POKEDATA, FTid, Pointer(PtrUInt(StoppedAddr)),
-             Pointer(FBreakpoints[BpIdx].OriginalData and cLong($FFFFFFFFFFFFFF00) or $CC));
+      ptrace(PTRACE_POKEDATA, FTid, Pointer(UInt64(StoppedAddr)),
+             Pointer(FBreakpoints[BpIdx].OriginalData and Int64($FFFFFFFFFFFFFF00) or $CC));
     end
     else
     begin
@@ -2251,7 +2254,7 @@ begin
     WriteLn(StdErr, '[ERROR] InjectCall: timeout — iteration limit reached');
 
   { 9. Restore original byte at sentinel }
-  ptrace(PTRACE_POKEDATA, FTid, Pointer(PtrUInt(SentinelAddr)), Pointer(OrigData));
+  ptrace(PTRACE_POKEDATA, FTid, Pointer(UInt64(SentinelAddr)), Pointer(OrigData));
 
   { 10. Restore all saved registers }
   SetRegisters(SavedRegs);
@@ -2277,12 +2280,12 @@ begin
   Result := True;
 end;
 
-function TLinuxPtraceAdapter.GetLoadBase(const BinaryPath: String): QWord;
+function TLinuxPtraceAdapter.GetLoadBase(const BinaryPath: String): UInt64;
 var
-  MapsFile: TextFile;
-  Line, BinaryBaseName: String;
-  DashPos, SpacePos, I: Integer;
-  AddrStr: String;
+  Lines: TList<String>;
+  Line, BinaryBaseName, Field: String;
+  DashPos, SpacePos, I, L: Int;
+  Offset: UInt64;
 begin
   Result := 0;
 
@@ -2291,77 +2294,55 @@ begin
 
   BinaryBaseName := ExtractFileName(BinaryPath);
 
-  {$PUSH}{$I-}
-  AssignFile(MapsFile, '/proc/' + IntToStr(FPID) + '/maps');
-  Reset(MapsFile);
-  if IOResult <> 0 then
-    Exit;
+  { Each line: start-end perms offset dev inode pathname
+    e.g. 55a3b4c00000-55a3b4c01000 r--p 00000000 08:01 1234 /path/to/binary
 
-  while not EOF(MapsFile) do
+    The load base is the mapping of the binary with FILE OFFSET 0 -- the
+    lowest mapping, which holds the ELF header.  Do NOT use the r-xp
+    (executable) mapping: with the modern multi-segment link layout the
+    executable segment starts at a non-zero vaddr (e.g. 0x3000), so its
+    start address is base + vaddr, not the base -- every slid address
+    would be off by that vaddr.  /proc/maps is sorted by address, so the
+    first offset-0 entry backed by the binary is the load base. }
+  Lines := SplitLines(ReadFile('/proc/' + IntToStr(FPID) + '/maps'));
+  for L := 0 to Lines.Count - 1 do
   begin
-    ReadLn(MapsFile, Line);
-    if IOResult <> 0 then
-      Break;
-
-    { Each line: start-end perms offset dev inode pathname
-      e.g. 55a3b4c00000-55a3b4c01000 r--p 00000000 08:01 1234 /path/to/binary
-
-      The load base is the mapping of the binary with FILE OFFSET 0 — the
-      lowest mapping, which holds the ELF header.  Do NOT use the r-xp
-      (executable) mapping: with the modern multi-segment link layout the
-      executable segment starts at a non-zero vaddr (e.g. 0x3000), so its
-      start address is base + vaddr, not the base — every slid address
-      would be off by that vaddr.  /proc/maps is sorted by address, so the
-      first offset-0 entry backed by the binary is the load base. }
-    if Pos(BinaryBaseName, Line) > 0 then
+    Line := Lines[L];
+    if Pos(BinaryBaseName, Line) < 0 then
+      Continue;
+    DashPos := Pos('-', Line);
+    SpacePos := Pos(' ', Line);
+    if (DashPos <= 0) or (SpacePos <= DashPos) then
+      Continue;
+    { Field 3 is the file offset: 'start-end perms offset ...' }
+    Field := Copy(Line, SpacePos + 1, Length(Line) - SpacePos - 1);
+    I := Pos(' ', Field);                  { skip perms }
+    Field := Copy(Field, I + 1, Length(Field) - I - 1);
+    I := Pos(' ', Field);                  { offset field }
+    if I > 0 then
+      Field := Copy(Field, 0, I);
+    if TryStrToUInt64('$' + Field, Offset) and (Offset = 0) then
     begin
-      DashPos := Pos('-', Line);
-      SpacePos := Pos(' ', Line);
-      if (DashPos > 1) and (SpacePos > DashPos) then
-      begin
-        { Field 3 is the file offset: 'start-end perms offset ...' }
-        AddrStr := Copy(Line, SpacePos + 1, Length(Line) - SpacePos);
-        I := Pos(' ', AddrStr);                  { skip perms }
-        AddrStr := Copy(AddrStr, I + 1, Length(AddrStr) - I);
-        I := Pos(' ', AddrStr);                  { offset field }
-        if I > 1 then
-          AddrStr := Copy(AddrStr, 1, I - 1);
-        if StrToQWordDef('$' + AddrStr, 1) = 0 then
-        begin
-          AddrStr := Copy(Line, 1, DashPos - 1);
-          Result := StrToQWord('$' + AddrStr);
-          Break;
-        end;
-      end;
+      TryStrToUInt64('$' + Copy(Line, 0, DashPos), Result);
+      Break;
     end;
   end;
-
-  CloseFile(MapsFile);
-  {$POP}
 
   if gVerbose and (Result <> 0) then
     WriteLn(StdErr, '[DEBUG] Load base from /proc/maps: $', IntToHex(Result, 16));
 end;
 
-function TLinuxPtraceAdapter.GetTLSBase: QWord;
-{$IFDEF CPUX86_64}
+function TLinuxPtraceAdapter.GetTLSBase: UInt64;
 const
   FS_BASE_OFFSET = 21 * 8; { offset of fs_base in user_regs_struct }
-{$ENDIF}
 begin
   Result := 0;
   if FPID <= 0 then
     Exit;
-  {$IFDEF CPUX86_64}
-  Result := QWord(ptrace(PTRACE_PEEKUSER, FTid,
-    Pointer(PtrUInt(FS_BASE_OFFSET)), nil));
+  Result := UInt64(ptrace(PTRACE_PEEKUSER, FTid,
+    Pointer(UInt64(FS_BASE_OFFSET)), nil));
   if gVerbose then
     WriteLn(StdErr, '[DEBUG] TLS base (fs_base): $', IntToHex(Result, 16));
-  {$ENDIF}
-  {$IFDEF CPUI386}
-  { i386: TLS base is in GS segment; reading it requires get_thread_area
-    or parsing /proc/<pid>/status — not yet implemented }
-  {$ENDIF}
 end;
 
 {$ENDIF} { LINUX }
