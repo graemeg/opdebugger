@@ -1,0 +1,541 @@
+= Porting pdr to Blaise
+:toc: left
+:sectnums:
+
+== Purpose and scope
+
+pdr, pdr-dap, opdf-lib and opdf_dump are written for Free Pascal 3.2.2.
+This document plans their port to Blaise and records how the port is
+done.  It has three goals:
+
+. A pdr built by Blaise, at parity with the FPC build on macOS arm64,
+  Linux x86_64 and FreeBSD x86_64: the Blaise integration suite
+  (`tests/integration-blaise`, 40 tests) and the DAP suite
+  (`tests/dap-integration`) pass with the Blaise-built binaries, as they
+  do with the FPC-built ones.
+. A Windows adapter written in Blaise, so Blaise releases ship a
+  debugger on every target.  This is the second phase and is planned
+  separately; the port makes it possible.
+. More evidence for the Blaise migration analyser.  The PasBuild port
+  (`/nas/data/devel/pasbuild/docs/blaise-port.adoc`) defined rules
+  M-001 to M-034; this port reuses them by number and adds new rules from
+  M-101, so the two logs can be merged without renumbering.
+
+The port was done on the `blaise-port` branch and reached parity on all
+three platforms (<<results>>); `project.xml` now declares Blaise as the
+compiler.  The last FPC-built release is pdr 0.5.0.  pdr keeps debugging programs
+built by FPC: the FPC integration suite (`tests/integration`) and FPC's
+OPDF records are not affected by the language pdr is written in.
+
+== Summary
+
+The port covers 33 units, about 31,000 lines:
+
+[cols="2,1,3", options="header"]
+|===
+| Module | Lines | Contents
+
+| opdf-lib
+| 2,750
+| OPDF record types, reader and writer, demangler, ELF section reader
+
+| pdr-core
+| 8,300
+| engine, type system, expression parser and evaluator, ports
+
+| pdr-adapters
+| 13,400
+| binary readers (ELF, Mach-O, PE), OPDF adapter, arch adapters, the
+  Linux, FreeBSD and macOS process controllers, and the never-run Windows
+  controller
+
+| pdr-cli, pdr-dap
+| 2,700
+| the two programs
+
+| tools, tests
+| 1,700
+| opdf_dump; the opdf-reader, binary-readers and dap-adapter test programs
+|===
+
+The lessons of the PasBuild port apply directly: Blaise has an equivalent
+for most of what pdr uses, and the work is library rework plus the
+mechanical language changes.  pdr differs from PasBuild in three ways that
+shape this plan:
+
+* *Binary I/O through streams.*  opdf-lib, the binary readers and
+  opdf_dump read and write packed records through FPC's bidirectional
+  `TStream` (about 150 references, 126 `Position` and 56 `ReadBuffer`
+  uses).  Blaise streams are one-directional and take a pointer, not an
+  untyped `var` parameter (<<decision-streams>>).
+* *Direct operating-system calls.*  The process controllers call
+  `ptrace`, the Mach kernel interfaces, `fork`, `execv`, `waitpid` and
+  `kill`, through `BaseUnix` (606 `Fp*` calls) and 55 `cdecl; external`
+  declarations.  Blaise binds C routines with `external 'c'` in the same
+  way; `BaseUnix` has no counterpart (<<decision-posix>>).
+* *Machine-level record layouts.*  Register sets, Mach messages and
+  `ptrace` structures are `packed record` types whose layout must match
+  the kernel's.  Blaise `packed` removes padding as FPC does, but an
+  ARC-managed field keeps 8-byte alignment.  No kernel structure holds a
+  managed field, so the layouts carry over; each is checked with
+  `SizeOf` against the C header.
+
+Nothing found so far needs a Blaise feature that is missing outright:
+pdr has no `goto`, no `object` type, no variant record, no inline
+assembler and no `absolute` variable.  Two compiler directives need
+rewriting (`{$IF}` and `{$interfaces corba}`).
+
+== Library mapping
+
+[cols="2,2,4", options="header"]
+|===
+| FPC unit | Blaise | Notes
+
+| `SysUtils`, `Math`, `StrUtils`
+| `SysUtils`, `Math`, `StrUtils`
+| Same names; `Pos` returns -1 when not found (M-011).
+
+| `Classes` (`TStringList`, `TThread`, `TList`)
+| `Classes`, `Generics.Collections`
+| `TStringList`, `TThread` and `TCriticalSection` are present.  Untyped
+  `TList`/`TFPList` become `TList<T>` (M-007).
+
+| `Classes` (`TStream`, `TMemoryStream`, `TFileStream`, `THandleStream`,
+  `TStringStream`)
+| `Streams`
+| A different model; see <<decision-streams>>.
+
+| `contnrs`
+| `Contnrs`, `Generics.Collections`
+| `TObjectList` exists; typed lists are preferred.
+
+| `SyncObjs` (`TEvent`, `TCriticalSection`)
+| `Classes.TCriticalSection`, `Classes.TEvent`
+| `TEvent` was added to the Blaise stdlib for this port.  pdr-dap's
+  reader thread hands requests to the main thread through a queue, a
+  critical section and a `TEvent`: ptrace requests must come from the
+  thread that attached, so the engine stays on the main thread and Blaise
+  fibres (which move between worker threads) do not fit.
+
+| `THandleStream` over a file descriptor
+| `TFileInputStream.FromHandle`, `TFileOutputStream.FromHandle`
+| Added to the Blaise stdlib for this port: the stream borrows the
+  descriptor and does not close it.
+
+| `FindFirst`/`FindNext` over a directory
+| `IO.Files.ListDirectory`
+| Used for `/proc/<pid>/task`.
+
+| `TextFile`, `AssignFile`, `ReadLn(F, Line)`
+| `ReadFile` and `StrUtils.SplitLines`
+| Used for `/proc/<pid>/maps`; `ReadFile` reading past a zero stat size
+  was fixed in Blaise for this.
+
+| `fpjson`, `jsonparser`
+| `Json.Types`, `Json.Reader`, `Json.Writer`
+| Close to fpjson: `TJSONObject`, `TJSONArray`, `Find`, `Strings[]`,
+  `Integers[]`, `Booleans[]`, `Objects[]`, `Arrays[]` and `FindPath` are
+  present (the typed accessors were added for PasBuild).
+
+| `BaseUnix`, `Unix`
+| a new `pdr_posix` unit
+| See <<decision-posix>>.
+
+| `cthreads`
+| (dropped)
+| Threads need no unit (M-002).
+
+| `Windows`
+| (phase two)
+| Only `pdr_windows_debug.pas` uses it; it is rewritten, not ported.
+|===
+
+== Language changes
+
+Counts are over all 33 units.
+
+[cols="2,1,4", options="header"]
+|===
+| FPC construct | Sites | Blaise change
+
+| `{$mode objfpc}{$H+}`
+| 27
+| Delete (M-001).
+
+| `{$interfaces corba}`
+| 5
+| Delete: Blaise interfaces are reference counted under ARC, which is
+  what the DAP objects need (M-101).
+
+| `{$IF DEFINED(A) or DEFINED(B)}`, `{$ELSEIF}`
+| 12
+| Nested `{$IFDEF}`/`{$ELSE}`; see <<decision-conditionals>> (M-102).
+
+| `{$I version.inc}`
+| 4
+| `{$EMBEDSTR}` (as PasBuild's `decision-version`).
+
+| `Integer`, `LongInt`, `Cardinal`, `QWord`, `PtrUInt`, ...
+| about 1,800
+| Blaise names (M-017): `Int32`, `UInt32`, `UInt64`, `UInt`.  `Integer`
+  and `LongInt` are `Int32` in FPC on every pdr target, so the widths are
+  kept exactly; this matters for every on-disk and kernel record.
+
+| `Stream.Read(Rec, SizeOf(Rec))` (untyped `var`/`const`)
+| about 120
+| `Stream.Read(@Rec, SizeOf(Rec))` (M-103).
+
+| `Move(Src, Dst, N)`, `FillChar(X, N, 0)`
+| 107
+| Blaise has both, with untyped operands; kept.
+
+| 1-based string indexing (`S[1]`, `Copy(S, 1, ...)`)
+| up to 135 `[1]` sites (most are array indexes)
+| Reviewed site by site (M-008, M-013, M-020).
+
+| `Char`, `PChar`
+| 6, 21
+| `Byte` or a one-byte `string`; `PChar` stays for C strings (`argv`,
+  `mach_error_string`).
+
+| `class function`, `class var`
+| 27
+| `static` (M-012).
+
+| `with`
+| 3
+| Spell out the receiver.
+
+| zero-argument calls without `()`
+| most units
+| `fpc2blaise.py fixcalls` (M-010).
+
+| `.Free`, `FreeAndNil`
+| 110
+| Kept where ownership is explicit; `try`/`finally` blocks that only free
+  a local may go (M-006).
+|===
+
+== Decisions
+
+[[decision-streams]]
+=== Binary input through Blaise streams
+
+* *Decision:* opdf-lib reads OPDF from an `ISeekable` `IInputStream`
+  (`TMemoryInputStream` for a section held in memory,
+  `TFileInputStream` for a file).  `Stream.Position := X` becomes
+  `Stream.Seek(X, soBeginning)`; `ReadBuffer` becomes a small helper that
+  raises on a short read.  `TOPDFWriter`, used only by tests and
+  opdf_dump fixtures, writes to `TMemoryOutputStream`.
+* *Alternatives rejected:* a `TStream` facade over Blaise streams, which
+  would keep the FPC code nearly unchanged; adding a bidirectional
+  `TMemoryStream` to the Blaise stdlib.
+* *Rationale:* pdr only ever reads or writes a given stream, never both,
+  so the one-directional model fits.  As with PasBuild's XML decision, the
+  port should teach the analyser the idiomatic rewrite rather than a shim.
+  If the rewrite turns out to need a member the stdlib lacks in general
+  (for example a `ReadExact`), it is added to the stdlib with a test and
+  logged.
+
+[[decision-posix]]
+=== Operating-system calls through `pdr_posix`
+
+* *Decision:* one new unit, `pdr_posix`, declares the C routines the
+  process controllers use (`fork`, `execv`, `waitpid`, `kill`, `dup2`,
+  `open`, `close`, `sigaction`, `nanosleep`, `fcntl`, `ptrace`, `tgkill`,
+  `setpgid`) with `external 'c'`, plus the constants and wait-status
+  macros (`WIFSTOPPED`, `WSTOPSIG`, ...) as functions.  The Mach
+  declarations stay in `pdr_macos_mach`, where they already are.
+* *Alternatives rejected:* a `BaseUnix` port in the Blaise stdlib.
+* *Rationale:* pdr needs a dozen calls with platform-specific constants
+  (`ptrace` request numbers differ on Linux and FreeBSD); a general
+  `BaseUnix` would be a large API for one user.  `IO.Process` cannot be
+  used: the child must call `ptrace(PTRACE_TRACEME)` between `fork` and
+  `exec`.  Binding a C routine makes the Linux link dynamic (AUTO link
+  mode), which pdr already is.
+
+[[decision-conditionals]]
+=== Platform conditionals
+
+* *Decision:* `{$IF DEFINED(X) or DEFINED(Y)}` is rewritten as nested
+  `{$IFDEF}` blocks, and `{$IFDEF CPUAARCH64}` is kept (Blaise defines
+  both `CPUARM64` and `CPUAARCH64`).
+* *Rationale:* Blaise supports `{$IFDEF}`, `{$IFNDEF}`, `{$ELSE}`,
+  `{$DEFINE}` and `{$UNDEF}`, not `{$IF}` expressions.  Twelve sites do
+  not justify a language change.  Blaise re-seeds the OS and CPU symbols
+  for a cross `--target`, so a Linux pdr can be cross-built on macOS and
+  tested in the VM, as the Blaise release does.
+
+=== Tests first, and the FPC build as the oracle
+
+* *Decision:* each module's test program is ported before the module
+  (opdf-reader before opdf-lib, binary-readers before the binary readers,
+  dap-adapter before pdr-dap).  opdf_dump is ported straight after
+  opdf-lib, and its output for the same binaries is compared with the
+  FPC-built opdf_dump's: identical output over the Blaise compiler, its
+  test runner and the integration programs is the parity check for
+  opdf-lib.  The three test programs stay `Check`-style programs; moving
+  them to `blaise.testing` is separate work.
+* *Rationale:* the FPC build is the best available oracle.  A differential
+  check over large real inputs finds 0-based and width mistakes that a
+  small test misses.
+
+== Order of work
+
+. *opdf-lib* with `tests/opdf-reader`, then *opdf_dump*; parity: identical
+  dump output to the FPC build.
+. *pdr_binary* with `tests/binary-readers`.
+. *pdr-core*: `pdr_ports`, `pdr_symbols`, `pdr_typesys`, `pdr_expr`,
+  `pdr_expr_eval`, `pdr_engine`.
+. *pdr_opdf_adapter*, *pdr_arch_adapters*, `pdr_posix`.
+. *macOS*: `pdr_macos_mach` and *pdr-cli*; gate: integration-blaise 40/40
+  on macOS arm64 (the development host, so the fastest loop).
+. *pdr-dap* with `tests/dap-adapter`; gate: dap-integration on macOS.
+. *Linux*: `pdr_linux_ptrace`; both gates in the Linux VM.
+. *FreeBSD*: `pdr_freebsd_ptrace`; both gates in the FreeBSD VM.
+. *Switch-over*: project.xml declares Blaise; master takes the branch;
+  the next pdr release and the Blaise release that bundles it are built
+  by Blaise.
+
+== Risks
+
+* *Record layouts.*  A width changed by a type rename (`Integer` as
+  `Int`, 8 bytes) silently breaks an on-disk or kernel record.  Each
+  packed record's `SizeOf` is asserted, and opdf_dump parity covers the
+  OPDF records.
+* *0-based strings.*  As for PasBuild: reviewed site by site; demangling
+  and the expression lexer are the dense areas.
+* *Threads.*  The macOS controller runs an exception-port thread; the
+  Blaise `TThread` and the RTL's thread support are exercised harder here
+  than anywhere before.  Defects found are fixed in Blaise and logged.
+* *Ownership under ARC.*  The engine's breakpoint, frame and type caches
+  hold object references in both directions; back references become
+  `[Weak]`.
+
+[[porting-log]]
+== Porting log
+
+Rules M-001 to M-034 are PasBuild's and apply unchanged.  New rules:
+
+[cols="1,3,3,1,1", options="header"]
+|===
+| Rule | FPC | Blaise | Sites | Auto
+
+| M-101
+| `{$interfaces corba}`
+| (removed): interfaces are reference counted
+| 5
+| yes
+
+| M-102
+| `{$IF DEFINED(A) or DEFINED(B)}` / `{$ELSEIF DEFINED(C)}`
+| nested `{$IFDEF}` / `{$ELSE}`
+| 12
+| review
+
+| M-103
+| `Stream.Read(Rec, N)`, `Write(Rec, N)` with an untyped parameter
+| `Read(@Rec, N)`, `Write(@Rec, N)`
+|
+| yes
+
+| M-104
+| `Stream.Position := X`
+| `Stream.Seek(X, soBeginning)`
+|
+| yes
+
+| M-105
+| C integer types in kernel structures and `external` routines
+  (`cInt`, `cLong`, `Integer` in an FFI signature)
+| sized types: `Int32`, `Int64`, `UInt32`.  `fpc2blaise` maps `Integer`
+  to `Int` (64-bit), which is right for locals and wrong for every kernel
+  record, C parameter, `kern_return_t` and `natural_t` buffer
+|
+| review
+
+| M-106
+| an untyped `out Buffer` / `const Buffer` parameter, `@Buffer`
+| `Buffer: Pointer`; callers pass `@X`
+|
+| review
+
+| M-107
+| `P[I]` on a typed pointer
+| `(P + I)^` (typed-pointer arithmetic counts in elements).  `P[I]`
+  itself is a candidate language feature
+  (`future-improvements.adoc` in Blaise)
+|
+| review
+
+| M-108
+| `Char` as a byte, `array of Char` for a C buffer
+| `Byte`, `array of Byte`; `string(PChar(@Buf[0]))` for a C string
+|
+| review
+
+| M-109
+| `New(P)` + `FillChar(P^, ...)`, `FreeAndNil(Obj)`
+| `New(P)` already zero-fills; `Obj := nil` under ARC
+|
+| review
+
+| M-110
+| a bare `Continue` in a class that has a `Continue` method
+| `System.Continue` was spelled out in FPC; in Blaise the loop statement
+  is the keyword, and the method is renamed or called with `()`
+|
+| review
+
+| M-111
+| record constants with omitted fields
+| Blaise record constants (declaration order; omitted fields are zero),
+  added for this port
+|
+| yes
+
+| M-112
+| `fpjson`: `AsInteger`, `Items[I]` on `TJSONData`, `Get(Name, Default)`
+| `AsInt64`; cast to `TJSONArray` for `Items`; `Find` plus a default
+|
+| review
+
+| M-113
+| `{$I version.inc}`, `ReadLn` returning EOF through `EOF(Input)`
+| `{$EMBEDSTR}`; `ReadLn(out Line): Boolean`
+|
+| review
+|===
+
+[[results]]
+== Results
+
+pdr, pdr-dap and the test programs built by Blaise 0.17.0-SNAPSHOT
+(branch `feature/pdr-port-rtl`, merged to Blaise `master`):
+
+[cols="2,2,2,1", options="header"]
+|===
+| Platform | integration-blaise | dap-integration | test_dap
+
+| macOS arm64
+| 40/40
+| 14 + 9 + 7
+| 80/80
+
+| Linux x86_64 (Debian 12, QEMU)
+| 40/40
+| 14 + 9 + 7
+| 80/80
+
+| FreeBSD 14.3 x86_64 (QEMU)
+| 40/40
+| 14 + 9 + 7
+| 80/80
+|===
+
+The Linux and FreeBSD binaries were cross-built on macOS
+(`--target linux-x86_64`, `--target freebsd-x86_64`) and tested in the
+guests, which also ran a Blaise built the same way to compile the test
+programs.
+
+Known issue, not caused by the port: on macOS arm64 a step over a
+breakpoint occasionally loses its single-step or reports it twice, so a
+conditional breakpoint can miss (`test_20` fails about 1 run in 15, the
+FPC-built pdr 0.5.0 likewise).  The kernel's `PT_STEP` appears to leave
+the debug registers stale; clearing the thread's debug state after each
+step makes it rarer (about 1 in 200), and a software single-step (decode
+the instruction, plant temporary BRKs at its successors) removes it.  That
+fix follows the switch-over.
+
+Building pdr needs a Blaise whose `blaise.cfg` points `rtl-src` at the
+RTL source of the same version: a compiler newer than its RTL fails at
+link time with undefined runtime symbols.
+
+[[blaise-gaps]]
+== Blaise gaps and defects found
+
+[cols="2,3,1", options="header"]
+|===
+| Item | Resolution | State
+
+| arm64: an `Int32` written through a pointer read back unsigned
+| fixed (`866439ca`)
+| done
+
+| `Format` `%x` and upper-case conversion letters; precision on `%d`,
+  `%u`, `%s`
+| added (`955ee675`, `ba56d462`)
+| done
+
+| `IntToHex`, `FloatToStr`, `FloatToStrF`, `BoolToStr(B, T, F)`,
+  `SysErrorMessage`, `TObjectList.Insert`, `Encoding.Utf16`
+| added to the stdlib
+| done
+
+| `StrToInt`/`StrToInt64` accepted out-of-range values
+| fixed (`bd11bb9f`)
+| done
+
+| a byte element write accepted any string value
+| fixed (`aa7988cb`)
+| done
+
+| record constants and record variable initialisers
+| added to the language (`09676642`)
+| done
+
+| `-9223372036854775808` was not `Low(Int64)`
+| fixed (`9bee1eb7`)
+| done
+
+| `P^^ := V` and `P^.F[I].G` statement chains did not parse
+| fixed (`8df66ffd`, `f41ddf99`)
+| done
+
+| `SizeOf`/`High`/`Low` did not see the enclosing type's nested types
+| fixed (`2bc2dde1`)
+| done
+
+| `New(P)` and `Dispose(P)` for typed pointers
+| added to the language (`5b6df6a0`)
+| done
+
+| arm64: casts through an implementation-section alias, and record casts
+  of a dereference or an element, did not compile
+| fixed (`af41c6d1`, `0da26a0e`)
+| done
+
+| a unit's `external` without a name clause did not bind its own name
+| fixed (`6684d0ea`)
+| done
+
+| `Classes.TEvent`; file streams over a borrowed handle
+| added to the stdlib (`6dcb6179`, `0fdbbd93`)
+| done
+
+| `@C.M` with `C` a `var` or `out` parameter bound the parameter's address
+  instead of the object
+| fixed (`9e461f8c`)
+| done
+
+| `ReadFile` returned an empty string for `/proc` files and Linux pipes
+| fixed (`e552a049`)
+| done
+
+| x86-64: `New(Result)` failed register promotion
+| fixed (`c69a846a`)
+| done
+
+| x86-64: `P^ := V` over-retained an owned value and released the old one
+  first
+| fixed (`6bcf7721`)
+| done
+
+| `P[I]` on a typed pointer is rejected
+| recorded in Blaise `docs/future-improvements.adoc`
+| open
+
+| `TChannel<T>` cannot block a plain OS thread
+| recorded in Blaise `docs/future-improvements.adoc`
+| open
+|===

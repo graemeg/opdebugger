@@ -6,11 +6,11 @@
   <license>BSD-3-Clause</license>
   <description>Object Pascal Debug Format (OPDF) and Pascal Debug Reference (PDR) debugger</description>
 
-  <!-- PDR is built with Free Pascal (it debugs programs from Blaise and FPC) -->
+  <!-- PDR is built with Blaise (it debugs programs from Blaise and FPC) -->
   <compilers>
     <compiler>
-      <name>fpc</name>
-      <minimumVersion>3.2.2</minimumVersion>
+      <name>blaise</name>
+      <minimumVersion>0.17.0-SNAPSHOT</minimumVersion>
     </compiler>
   </compilers>
 
