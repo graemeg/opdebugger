@@ -1,5 +1,7 @@
 run
 continue
 callstack 3
+frame 1
+locals
 continue
 quit

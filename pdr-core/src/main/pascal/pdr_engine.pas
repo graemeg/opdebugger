@@ -3427,8 +3427,8 @@ end;
 procedure TDebuggerEngine.BuildFrameCache;
 var
   Regs: TRegisters;
-  FramePtr, RetAddr: UInt64;
-  Count: Int;
+  FramePtr, RetAddr, StackPtr: UInt64;
+  Count, Step: Int;
 begin
   if FFrameCacheValid then
     Exit;
@@ -3447,6 +3447,7 @@ begin
   if RetAddr = 0 then
     RetAddr := Regs.PC;
 
+  StackPtr := Regs.SP;
   while (FramePtr <> 0) and (Count < 256) do
   begin
     SetLength(FFrameRBPs, Count + 1);
@@ -3455,10 +3456,26 @@ begin
     FFrameRIPs[Count] := RetAddr;
     Inc(Count);
 
-    if not ReadWord(FramePtr + FArchAdapter.GetPointerSize(), RetAddr) then
-      Break;
-    if not ReadWord(FramePtr, FramePtr) then
-      Break;
+    { Stopped at the start of a hook (_Raise, _RuntimeError): its frame is
+      not built, so the frame pointer is still its caller's and the
+      caller's return address is in the link register or on the stack.
+      The caller is the next frame, with the same frame pointer, as
+      GetStackFrames lists it. }
+    Step := -1;
+    if Count = 1 then
+      Step := HookEntryStep(RetAddr);
+    if Step >= 0 then
+    begin
+      if not FArchAdapter.GetCallerAtEntry(Regs, Step, StackPtr, RetAddr) then
+        Break;
+    end
+    else
+    begin
+      if not ReadWord(FramePtr + FArchAdapter.GetPointerSize(), RetAddr) then
+        Break;
+      if not ReadWord(FramePtr, FramePtr) then
+        Break;
+    end;
   end;
 
   FFrameCacheValid := True;

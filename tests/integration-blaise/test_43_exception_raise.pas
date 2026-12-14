@@ -1,8 +1,8 @@
 program test_43_exception_raise;
 
 { pdr stops where a Blaise program raises: the class, the message, and a
-  call stack whose first source frame is the raise statement.  The
-  exception is caught, so the program then runs on. }
+  call stack whose first source frame is the raise statement (selectable,
+  with its variables).  The exception is caught, so the program runs on. }
 
 uses
   SysUtils;
