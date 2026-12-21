@@ -287,6 +287,27 @@ begin
   end;
 end;
 
+{ True when the file starts with the MS-DOS 'MZ' stub of a PE image }
+function IsPEFile(const BinaryPath: String): Boolean;
+var
+  F: TFileInputStream;
+  Magic: UInt16;
+begin
+  Result := False;
+  Magic := 0;
+  try
+    F := TFileInputStream.Create(BinaryPath);
+    try
+      ReadExact(F, @Magic, SizeOf(Magic));
+    finally
+      F.Free();
+    end;
+  except
+    Exit;
+  end;
+  Result := Magic = $5A4D;
+end;
+
 function TDebuggerEngine.LoadProgram(const BinaryPath: String): Boolean;
 begin
   Result := False;
@@ -387,9 +408,11 @@ begin
   { Compute ASLR/PIE slide for position-independent executables.
     ET_DYN (type=3) indicates a PIE binary whose link-time addresses
     are relative; all OPDF addresses are adjusted by the runtime load base.
-    A Mach-O executable is always slid (arm64 macOS requires PIE); its
-    adapter's GetLoadBase returns the slide itself. }
-  if (TELFSectionReader.GetELFType(FBinaryPath) = 3) or IsMachOFile(FBinaryPath) then
+    A Mach-O executable is always slid (arm64 macOS requires PIE), and so
+    is a PE image built for ASLR; their adapters' GetLoadBase returns the
+    slide itself. }
+  if (TELFSectionReader.GetELFType(FBinaryPath) = 3) or IsMachOFile(FBinaryPath) or
+     IsPEFile(FBinaryPath) then
   begin
     LoadBase := FProcessController.GetLoadBase(FBinaryPath);
     if LoadBase <> 0 then
@@ -2174,7 +2197,7 @@ var
   RIP, Addr, RBP: UInt64;
   VarInfo: TVariableInfo;
   TypeInfo: TTypeInfo;
-  Slot: Int;
+  Slot, I, ActiveCount: Int;
   Entry: TWatchpointEntry;
   WatchSize: Byte;
   CurVal: TVariableValue;
@@ -2258,7 +2281,15 @@ begin
   Slot := FProcessController.SetWatchpoint(Addr, WatchSize, WatchType);
   if Slot < 0 then
   begin
-    WriteLn(StdErr, '[ERROR] Cannot set watchpoint (all 4 hardware slots in use)');
+    { The adapter reports why it refused, save when every slot is taken. }
+    ActiveCount := 0;
+    for I := 0 to High(FWatchpoints) do
+      if FWatchpoints[I].Active then
+        Inc(ActiveCount);
+    if ActiveCount >= 4 then
+      WriteLn(StdErr, '[ERROR] Cannot set watchpoint (all 4 hardware slots in use)')
+    else
+      WriteLn(StdErr, '[ERROR] Cannot set watchpoint');
     Exit;
   end;
 

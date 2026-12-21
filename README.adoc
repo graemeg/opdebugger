@@ -33,7 +33,7 @@ OPDF data is embedded in the executable, with all addresses resolved at link tim
 
 |ELF (Linux, FreeBSD) |`.opdf`
 |Mach-O (macOS) |`__OPDF,__opdf`
-|PE/COFF (Windows) |`.opdf` (emitted by Blaise; not yet read by PDR)
+|PE/COFF (Windows) |`.opdf`
 |===
 
 Blaise emits OPDF with `--debug-opdf`; an OPDF-capable FPC emits it with `-gO`.  Readers check the format version, which is currently 2.
@@ -44,7 +44,7 @@ This is a multi-module project built with https://github.com/graemeg/pasbuild[Pa
 
 * *opdf-lib*: OPDF binary format definitions, reader/writer library, ELF section extractor
 * *pdr-core*: PDR debugger core engine (hexagonal architecture, platform-agnostic)
-* *pdr-adapters*: Platform-specific adapters (Linux and FreeBSD ptrace, macOS Mach, an untested Windows debug-API adapter, the OPDF reader, x86_64/AArch64/i386/ARM architecture adapters)
+* *pdr-adapters*: Platform-specific adapters (Linux and FreeBSD ptrace, macOS Mach, the Windows debug API, the OPDF reader, x86_64/AArch64/i386/ARM architecture adapters)
 * *pdr-cli*: Command-line debugger interface (`pdr`, an interactive REPL with a batch/script mode)
 * *pdr-dap*: Debug Adapter Protocol server over stdio (`pdr-dap`), for IDEs such as Hexagram
 * *tools*: Diagnostic tools (`opdf_dump` — OPDF section analyser)
@@ -92,6 +92,19 @@ bash tests/integration-blaise/run_tests.sh test_01_primitives
 
 Linux x86_64 must be tested on a real x86-64 kernel: Rosetta does not implement `ptrace`.  `scripts/linux-qemu.sh` runs a Debian 12 VM under QEMU for that purpose.
 
+Windows x86_64 is tested from the Mac in a Windows 11 ARM64 VM, which runs x64 programs under emulation.  The programs and pdr are cross-compiled with `--target windows-x86_64`, and the suites run pdr in the guest over ssh:
+
+[source,bash]
+----
+PDR_TARGET=windows-x86_64 PDR_RUNNER=scripts/windows-pdr-run.sh \
+  PDR_WIN_PDR=<pdr.exe> PDR_SKIP_TESTS=test_22_watchpoint \
+  bash tests/integration-blaise/run_tests.sh
+
+PDR_TARGET=windows-x86_64 PDR_DAP=scripts/windows-pdr-dap.sh \
+  PDR_STAGE=scripts/windows-pdr-dap.sh PDR_WIN_PDR_DAP=<pdr-dap.exe> \
+  bash tests/dap-integration/run_tests.sh
+----
+
 == Current Status
 
 PDR is the reference debugger for OPDF.  It runs on:
@@ -99,6 +112,7 @@ PDR is the reference debugger for OPDF.  It runs on:
 * Linux x86_64 (ptrace)
 * FreeBSD x86_64 (ptrace)
 * macOS arm64 (Mach)
+* Windows x86_64 (Win32 debug API)
 
 It currently supports:
 
@@ -126,7 +140,7 @@ Stopping on a Blaise raise or runtime error needs a program built by a Blaise co
 
 === Known Limitations
 
-* Windows is not supported yet.  PDR reads PE/COFF, and a Windows debug-API adapter exists, but it has never been run.
+* On Windows, hardware watchpoints need the x64 debug registers, which an x64 program run under emulation on Windows on Arm does not have: pdr says so when `watch` is used there.  The rest of the Windows support has been tested only under that emulation.
 * Stack unwinding relies on RBP frame pointer chains, which breaks with optimised RTL compiled without frame pointers.
 * Variant records, Variant type, and generics are not yet covered.
 

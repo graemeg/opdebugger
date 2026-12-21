@@ -423,9 +423,15 @@ NOTE: Consider whether array assignment should remain strictly per-element (`Som
 == Platform Expansion
 
 * [ ] Extend `elf_reader.pas` for ELF32 (Linux i386 support)
-* [ ] Write `pe_reader.pas` — PE/COFF section extraction (Windows binaries)
-* [ ] Write `pdr_windows_debug.pas` — `IProcessController` via Windows debug API
-* [ ] Wire format dispatch in `pdr_opdf_adapter.pas` (ELF vs PE detection)
+* [x] PE/COFF section extraction (`TPEBinaryReader` in `pdr_binary.pas`),
+  with the image base for the ASLR slide
+* [x] `pdr_windows_debug.pas` — `IProcessController` via the Win32 debug API
+  for x86_64: launch and attach, breakpoints, stepping, call injection, TLS
+  through the TEB, Ctrl-C through `DebugBreakProcess`, debug-register
+  watchpoints.  pdr and pdr-dap pass the integration and DAP suites in a
+  Windows 11 ARM64 VM (x64 emulation, which has no debug registers, so the
+  watchpoint test is skipped there)
+* [x] Wire format dispatch in `pdr_opdf_adapter.pas` (ELF vs PE detection)
 * [ ] Windows i386: i386 `CONTEXT` struct variant in `pdr_windows_debug.pas`
 * [x] macOS arm64 (Apple Silicon): Mach-O section reader finds `__opdf` in any
   segment (Blaise executables carry it in `__OPDF,__opdf`); `TMacOSMachAdapter`

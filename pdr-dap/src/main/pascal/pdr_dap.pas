@@ -11,14 +11,15 @@
     pdr-dap
 
   stdin and stdout carry only the protocol.  Before anything else runs,
-  the adapter keeps private copies of them and points fd 1 at stderr, so
-  the engine's messages and the debuggee's output (which inherits fd 1
-  and 2) go to stderr; the debuggee's stdin is /dev/null.
+  the adapter keeps private copies of them and points standard output at
+  stderr, so the engine's messages and the debuggee's output (which gets
+  pdr's standard output and error) go to stderr; the debuggee's stdin is
+  the null device (ClaimStdioForProtocol in pdr_platform).
 }
 program pdr_dap;
 
 uses
-  Classes, SysUtils, Generics.Collections, Streams, pdr_posix,
+  Classes, SysUtils, Generics.Collections, Streams, pdr_platform,
   dap_wire, dap_backend, dap_session, dap_engine_backend;
 
 type
@@ -118,30 +119,14 @@ begin
   until False;
 end;
 
-{ A private copy of AFd that children do not inherit. }
-function PrivateCopy(AFd: Int32): Int32;
-begin
-  Result := FpDup(AFd);
-  FpFcntl(Result, F_SETFD, FD_CLOEXEC);
-end;
-
 var
-  InFd, OutFd, NullFd: Int32;
+  InFd, OutFd: Int32;
   Server: TServer;
   Session: TDapSession;
   Reader: TReader;
   Body: string;
 begin
-  InFd := PrivateCopy(0);
-  OutFd := PrivateCopy(1);
-  NullFd := FpOpen('/dev/null', O_RDWR);
-  if NullFd >= 0 then
-  begin
-    FpDup2(NullFd, 0);
-    if NullFd > 2 then
-      FpClose(NullFd);
-  end;
-  FpDup2(2, 1);
+  ClaimStdioForProtocol(InFd, OutFd);
 
   Server := TServer.Create(OutFd);
   Session := TDapSession.Create(TEngineBackend.Create(), @Server.Send);

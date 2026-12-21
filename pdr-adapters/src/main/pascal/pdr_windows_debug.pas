@@ -5,89 +5,146 @@
 
   SPDX-License-Identifier: BSD-3-Clause
 
-  Platform-specific process control implementation for Windows using the
-  Windows Debug API (CreateProcess/DEBUG_PROCESS, WaitForDebugEvent,
-  ReadProcessMemory/WriteProcessMemory, GetThreadContext/SetThreadContext).
+  Process control on Windows x86-64 through the Win32 debugging API:
+  CreateProcessW with DEBUG_ONLY_THIS_PROCESS, WaitForDebugEvent and
+  ContinueDebugEvent, Read/WriteProcessMemory and Get/SetThreadContext.
 
-  NOTE: This implementation is currently UNTESTED. It has been written based
-  on Microsoft Win32 API documentation. Issues will be addressed once Blaise
-  supports Windows as a compilation target.
+  Stops follow a pending-event model.  Windows freezes every thread of the
+  debuggee while a debug event is outstanding, so a stop is reported by NOT
+  continuing its event: the engine inspects the frozen process, and Resume
+  or Step continue the event.  That gives the all-stop behaviour the ptrace
+  adapters build by hand.
+
+  A breakpoint is reported AT its address, with the instruction not yet run,
+  and stepped over only when the program resumes, as on the other
+  platforms.  A single step runs one thread with the others suspended.
+
+  Blaise uses the System V convention internally on every target, Windows
+  included, so an injected call passes Self in RDI as on Linux.
+
+  A launched program gets pdr's standard handles, passed explicitly as a
+  POSIX child inherits fds 0 to 2, or the null device when RedirectChildIO
+  is set.
+
+  Watchpoints use DR0-DR3 and DR7.  The x64 emulator of Windows on Arm
+  accepts SetThreadContext but keeps no debug registers, so there a
+  watchpoint is refused with a message rather than never firing.
+
+  CONTEXT, DEBUG_EVENT and the other Win32 structures are reached by byte
+  offset into buffers, with the x64 offsets from winnt.h and minwinbase.h;
+  CONTEXT must be 16-byte aligned, which a buffer guarantees.
 }
 unit pdr_windows_debug;
-
-{$mode objfpc}{$H+}
 
 interface
 
 {$IFDEF WINDOWS}
 
 uses
-  SysUtils, StrUtils, Windows, pdr_ports;
+  SysUtils, StrUtils, pdr_ports, pdr_binary;
 
 type
   TBreakpointInfo = record
-    Address: QWord;
-    OriginalByte: Byte;
+    Address: UInt64;
+    OriginalData: Byte;
     Active: Boolean;
   end;
 
   TWatchSlotInfo = record
-    Address: QWord;
-    Size: Byte;
+    Address: UInt64;
+    LenCode: UInt64;
+    CondCode: UInt64;
     Active: Boolean;
   end;
 
+  { Why WaitStop returned }
+  TWinStopKind = (wskBreakpoint, wskStep, wskWatchpoint, wskException,
+    wskInterrupt, wskInitial, wskSentinel, wskExited, wskError);
+
   TWindowsDebugAdapter = class(TObject, IProcessController)
   private
-    FProcessInfo: TProcessInformation;
+    FProcess: Pointer;
+    FProcessId: UInt32;
     FAttached: Boolean;
+    FImageLoadAddr: UInt64;
+    FThreadIds: array of UInt32;
+    FThreadHandles: array of Pointer;
+    FThreadTebs: array of UInt64;
+    FMainTid: UInt32;
+    { The thread whose stop is reported, and the event left pending }
+    FCurrentTid: UInt32;
+    FPendingTid: UInt32;
+    FHavePending: Boolean;
+    FPendingStatus: UInt32;
+    FInitialSeen: Boolean;
+    FSentinelAddr: UInt64;
     FBreakpoints: array of TBreakpointInfo;
-    FLastBreakpointAddr: QWord;
-    FLastBreakpointRBP: QWord;
+    FLastBreakpointAddr: UInt64;
+    FLastBreakpointRBP: UInt64;
     FCommandLineArgs: array of String;
     FWatchSlots: array[0..3] of TWatchSlotInfo;
-    FLastFiredWatchpoint: Integer;
-    FMainThreadHandle: THandle;
-    FProcessHandle: THandle;
-    FProcessID: DWORD;
-    FInitialBreakpointHit: Boolean;
+    FLastFiredWatchpoint: Int;
+    FRedirectChildIO: Boolean;
+    FCtxMem: Pointer;
+    FCtx: Pointer;
+    FEvent: Pointer;
 
-    function FindBreakpoint(Address: QWord): Integer;
-    function HandleBreakpointHit(ThreadHandle: THandle): Boolean;
-    procedure UpdateDebugRegisters(ThreadHandle: THandle);
+    function ThreadIndex(ATid: UInt32): Int;
+    function ThreadHandle(ATid: UInt32): Pointer;
+    procedure AddThread(ATid: UInt32; AHandle: Pointer; ATeb: UInt64);
+    procedure RemoveThread(ATid: UInt32);
+    procedure SuspendOthers(ATid: UInt32);
+    procedure ResumeOthers(ATid: UInt32);
+    function LoadContext(ATid: UInt32; AFlags: UInt32): Boolean;
+    function StoreContext(ATid: UInt32): Boolean;
+    function SetThreadPC(ATid: UInt32; APC: UInt64): Boolean;
+    function SetTrapFlag(ATid: UInt32; AOn: Boolean): Boolean;
+    procedure ApplyWatchpoints(ATid: UInt32);
+    function DebugRegistersTook(ATid: UInt32; ASlot: Int): Boolean;
+    procedure RecordStopAt(ATid: UInt32; AAddr: UInt64);
+    procedure ContinuePending();
+    procedure Forget();
+    function WaitStop(AStepTid: UInt32): TWinStopKind;
+    function FindBreakpoint(Address: UInt64): Int;
+    function StepOverBreakpointAtPC(out Stepped: Boolean;
+      out Kind: TWinStopKind): Boolean;
+    function SingleStep(ATid: UInt32): TWinStopKind;
+    function ReadCodeByte(Address: UInt64; out Value: Byte): Boolean;
+    function WriteCodeByte(Address: UInt64; Value: Byte): Boolean;
   public
     constructor Create;
     destructor Destroy; override;
 
     function Launch(const BinaryPath: String): Boolean;
-    function Attach(PID: Integer): Boolean;
+    function Attach(PID: Int): Boolean;
     function Detach: Boolean;
     function Resume: Boolean;
     function Step: Boolean;
-    function ReadMemory(Address: QWord; Size: Cardinal; out Buffer): Boolean;
-    function WriteMemory(Address: QWord; Size: Cardinal; const Buffer): Boolean;
+    function ReadMemory(Address: UInt64; Size: UInt32; Buffer: Pointer): Boolean;
+    function WriteMemory(Address: UInt64; Size: UInt32; Buffer: Pointer): Boolean;
     function GetCpuArch(): TCpuArch;
     function KillProcess(): Boolean;
     function GetRegisters(out Regs: TRegisters): Boolean;
     function SetRegisters(const Regs: TRegisters): Boolean;
-    function SetBreakpoint(Address: QWord): Boolean;
-    function RemoveBreakpoint(Address: QWord): Boolean;
-    function GetCurrentAddress: QWord;
-    function GetFrameBasePointer: QWord;
-    function GetLastBreakpointAddress: QWord;
-    function GetLastBreakpointRBP: QWord;
+    function SetBreakpoint(Address: UInt64): Boolean;
+    function RemoveBreakpoint(Address: UInt64): Boolean;
+    function GetCurrentAddress: UInt64;
+    function GetFrameBasePointer: UInt64;
+    function GetLastBreakpointAddress: UInt64;
+    function GetLastBreakpointRBP: UInt64;
     function SetCommandLineArgs(const Args: array of String): Boolean;
-    function SetWatchpoint(Address: QWord; Size: Byte;
-      WatchType: TWatchpointType): Integer;
-    function ClearWatchpoint(Slot: Integer): Boolean;
-    function GetFiredWatchpoint: Integer;
-    function InjectCall(MethodAddr, SelfPtr: QWord;
-      ManagedReturn: Boolean; out RetValue: QWord): Boolean;
+    function SetWatchpoint(Address: UInt64; Size: Byte;
+      WatchType: TWatchpointType): Int;
+    function ClearWatchpoint(Slot: Int): Boolean;
+    function GetFiredWatchpoint: Int;
+    function InjectCall(MethodAddr, SelfPtr: UInt64;
+      ManagedReturn: Boolean; out RetValue: UInt64): Boolean;
     function SendInterrupt: Boolean;
-    function GetLoadBase(const BinaryPath: String): QWord;
-    function GetTLSBase: QWord;
+    function GetLoadBase(const BinaryPath: String): UInt64;
+    function GetTLSBase: UInt64;
 
     property IsAttached: Boolean read FAttached;
+    property RedirectChildIO: Boolean read FRedirectChildIO write FRedirectChildIO;
   end;
 
 {$ENDIF}
@@ -97,174 +154,688 @@ implementation
 {$IFDEF WINDOWS}
 
 const
-  { Debug event constants }
-  EXCEPTION_DEBUG_EVENT      = 1;
-  CREATE_THREAD_DEBUG_EVENT  = 2;
+  { Debug event codes }
+  EXCEPTION_DEBUG_EVENT = 1;
+  CREATE_THREAD_DEBUG_EVENT = 2;
   CREATE_PROCESS_DEBUG_EVENT = 3;
-  EXIT_THREAD_DEBUG_EVENT    = 4;
-  EXIT_PROCESS_DEBUG_EVENT   = 5;
-  LOAD_DLL_DEBUG_EVENT       = 6;
-  UNLOAD_DLL_DEBUG_EVENT     = 7;
-  OUTPUT_DEBUG_STRING_EVENT  = 8;
-  RIP_EVENT                  = 9;
+  EXIT_THREAD_DEBUG_EVENT = 4;
+  EXIT_PROCESS_DEBUG_EVENT = 5;
+  LOAD_DLL_DEBUG_EVENT = 6;
 
   { Exception codes }
-  STATUS_BREAKPOINT          = $80000003;
-  STATUS_SINGLE_STEP         = $80000004;
-  STATUS_ACCESS_VIOLATION    = $C0000005;
-  STATUS_STACK_OVERFLOW      = $C00000FD;
+  STATUS_BREAKPOINT = UInt32($80000003);
+  STATUS_SINGLE_STEP = UInt32($80000004);
+  STATUS_WX86_BREAKPOINT = UInt32($4000001F);
+  STATUS_WX86_SINGLE_STEP = UInt32($4000001E);
+  STATUS_ACCESS_VIOLATION = UInt32($C0000005);
+  STATUS_IN_PAGE_ERROR = UInt32($C0000006);
+  STATUS_ILLEGAL_INSTRUCTION = UInt32($C000001D);
+  STATUS_ARRAY_BOUNDS_EXCEEDED = UInt32($C000008C);
+  STATUS_FLOAT_FIRST = UInt32($C000008D);
+  STATUS_FLOAT_LAST = UInt32($C0000093);
+  STATUS_INTEGER_DIVIDE_BY_ZERO = UInt32($C0000094);
+  STATUS_INTEGER_OVERFLOW = UInt32($C0000095);
+  STATUS_PRIVILEGED_INSTRUCTION = UInt32($C0000096);
+  STATUS_STACK_OVERFLOW = UInt32($C00000FD);
 
-  { Continue status }
-  DBG_CONTINUE               = $00010002;
-  DBG_EXCEPTION_NOT_HANDLED  = $80010001;
+  DBG_CONTINUE = UInt32($00010002);
+  DBG_EXCEPTION_NOT_HANDLED = UInt32($80010001);
 
-  { Context flags }
-  {$IFDEF CPUX86_64}
-  CONTEXT_AMD64              = $00100000;
-  CONTEXT_CONTROL_FLAG       = CONTEXT_AMD64 or $00000001;
-  CONTEXT_INTEGER_FLAG       = CONTEXT_AMD64 or $00000002;
-  CONTEXT_DEBUG_REGISTERS_FLAG = CONTEXT_AMD64 or $00000010;
-  CONTEXT_FULL_FLAG          = CONTEXT_CONTROL_FLAG or CONTEXT_INTEGER_FLAG;
-  {$ENDIF}
-  {$IFDEF CPUI386}
-  CONTEXT_I386               = $00010000;
-  CONTEXT_CONTROL_FLAG       = CONTEXT_I386 or $00000001;
-  CONTEXT_INTEGER_FLAG       = CONTEXT_I386 or $00000002;
-  CONTEXT_DEBUG_REGISTERS_FLAG = CONTEXT_I386 or $00000010;
-  CONTEXT_FULL_FLAG          = CONTEXT_CONTROL_FLAG or CONTEXT_INTEGER_FLAG;
-  {$ENDIF}
+  INFINITE = UInt32($FFFFFFFF);
 
-  { Thread access rights }
-  THREAD_GET_CONTEXT         = $0008;
-  THREAD_SET_CONTEXT         = $0010;
-  THREAD_SUSPEND_RESUME      = $0002;
-  THREAD_ALL_ACCESS          = $001FFFFF;
+  { CreateProcess flags }
+  DEBUG_ONLY_THIS_PROCESS = $00000002;
+  CREATE_NEW_PROCESS_GROUP = $00000200;
+  STARTF_USESTDHANDLES = $00000100;
 
-  { SingleStep trap flag }
-  TRAP_FLAG                  = $00000100;
+  PROCESS_ALL_ACCESS = $001FFFFF;
+  GENERIC_READ = UInt32($80000000);
+  STD_INPUT_HANDLE = UInt32(-10);
+  STD_OUTPUT_HANDLE = UInt32(-11);
+  STD_ERROR_HANDLE = UInt32(-12);
+  DUPLICATE_SAME_ACCESS = 2;
+  GENERIC_WRITE = $40000000;
+  FILE_SHARE_READ = 1;
+  FILE_SHARE_WRITE = 2;
+  OPEN_EXISTING = 3;
 
-type
-  {$IFDEF CPUX86_64}
-  TWinContext = packed record
-    P1Home: QWord;
-    P2Home: QWord;
-    P3Home: QWord;
-    P4Home: QWord;
-    P5Home: QWord;
-    P6Home: QWord;
-    ContextFlags: DWORD;
-    MxCsr: DWORD;
-    SegCs: Word;
-    SegDs: Word;
-    SegEs: Word;
-    SegFs: Word;
-    SegGs: Word;
-    SegSs: Word;
-    EFlags: DWORD;
-    Dr0: QWord;
-    Dr1: QWord;
-    Dr2: QWord;
-    Dr3: QWord;
-    Dr6: QWord;
-    Dr7: QWord;
-    Rax: QWord;
-    Rcx: QWord;
-    Rdx: QWord;
-    Rbx: QWord;
-    Rsp: QWord;
-    Rbp: QWord;
-    Rsi: QWord;
-    Rdi: QWord;
-    R8: QWord;
-    R9: QWord;
-    R10: QWord;
-    R11: QWord;
-    R12: QWord;
-    R13: QWord;
-    R14: QWord;
-    R15: QWord;
-    Rip: QWord;
-    FltSave: array[0..511] of Byte;
-    VectorRegister: array[0..25] of array[0..15] of Byte;
-    VectorControl: QWord;
-    DebugControl: QWord;
-    LastBranchToRip: QWord;
-    LastBranchFromRip: QWord;
-    LastExceptionToRip: QWord;
-    LastExceptionFromRip: QWord;
+  { CONTEXT flags (AMD64) }
+  CONTEXT_AMD64 = $00100000;
+  CONTEXT_CONTROL = CONTEXT_AMD64 or $1;
+  CONTEXT_INTEGER = CONTEXT_AMD64 or $2;
+  CONTEXT_DEBUG_REGISTERS = CONTEXT_AMD64 or $10;
+  CONTEXT_FULL = CONTEXT_AMD64 or $1 or $2 or $8;
+
+  { CONTEXT field offsets (AMD64, winnt.h) }
+  CTX_SIZE = 1232;
+  CTX_FLAGS = 48;
+  CTX_EFLAGS = 68;
+  CTX_DR0 = 72;
+  CTX_DR6 = 104;
+  CTX_DR7 = 112;
+  CTX_RAX = 120;
+  CTX_RCX = 128;
+  CTX_RDX = 136;
+  CTX_RBX = 144;
+  CTX_RSP = 152;
+  CTX_RBP = 160;
+  CTX_RSI = 168;
+  CTX_RDI = 176;
+  CTX_R8 = 184;
+  CTX_RIP = 248;
+
+  { DEBUG_EVENT: the union starts at 16 and the whole is 176 bytes }
+  EV_SIZE = 176;
+  EV_CODE = 0;
+  EV_TID = 8;
+  EV_U = 16;
+  { EXCEPTION_DEBUG_INFO within the union }
+  EX_CODE = 0;
+  EX_ADDRESS = 16;
+  EX_FIRST_CHANCE = 152;
+
+  { TEB.ThreadLocalStoragePointer }
+  TEB_TLS_POINTER = $58;
+
+  TRAP_FLAG = $100;
+  INT3_OPCODE = $CC;
+
+function W32CreateProcessW(AApp, ACmd: Pointer; AProcAttr, AThreadAttr: Pointer;
+  AInherit: Int32; AFlags: UInt32; AEnv, ACurDir: Pointer;
+  AStartup, AProcInfo: Pointer): Int32; external 'kernel32' name 'CreateProcessW';
+function W32WaitForDebugEvent(AEvent: Pointer; AMilliseconds: UInt32): Int32;
+  external 'kernel32' name 'WaitForDebugEvent';
+function W32ContinueDebugEvent(APid, ATid, AStatus: UInt32): Int32;
+  external 'kernel32' name 'ContinueDebugEvent';
+function W32DebugActiveProcess(APid: UInt32): Int32;
+  external 'kernel32' name 'DebugActiveProcess';
+function W32DebugActiveProcessStop(APid: UInt32): Int32;
+  external 'kernel32' name 'DebugActiveProcessStop';
+function W32DebugBreakProcess(AProcess: Pointer): Int32;
+  external 'kernel32' name 'DebugBreakProcess';
+function W32OpenProcess(AAccess: UInt32; AInherit: Int32; APid: UInt32): Pointer;
+  external 'kernel32' name 'OpenProcess';
+function W32TerminateProcess(AProcess: Pointer; ACode: UInt32): Int32;
+  external 'kernel32' name 'TerminateProcess';
+function W32ReadProcessMemory(AProcess: Pointer; AAddress: Pointer;
+  ABuffer: Pointer; ASize: UInt64; ARead: Pointer): Int32;
+  external 'kernel32' name 'ReadProcessMemory';
+function W32WriteProcessMemory(AProcess: Pointer; AAddress: Pointer;
+  ABuffer: Pointer; ASize: UInt64; AWritten: Pointer): Int32;
+  external 'kernel32' name 'WriteProcessMemory';
+function W32FlushInstructionCache(AProcess: Pointer; AAddress: Pointer;
+  ASize: UInt64): Int32; external 'kernel32' name 'FlushInstructionCache';
+function W32GetThreadContext(AThread: Pointer; AContext: Pointer): Int32;
+  external 'kernel32' name 'GetThreadContext';
+function W32SetThreadContext(AThread: Pointer; AContext: Pointer): Int32;
+  external 'kernel32' name 'SetThreadContext';
+function W32SuspendThread(AThread: Pointer): UInt32;
+  external 'kernel32' name 'SuspendThread';
+function W32ResumeThread(AThread: Pointer): UInt32;
+  external 'kernel32' name 'ResumeThread';
+function W32CloseHandle(AHandle: Pointer): Int32;
+  external 'kernel32' name 'CloseHandle';
+function W32GetLastError(): UInt32; external 'kernel32' name 'GetLastError';
+function W32MultiByteToWideChar(ACodePage, AFlags: UInt32; AMulti: Pointer;
+  AMultiLen: Int32; AWide: Pointer; AWideLen: Int32): Int32;
+  external 'kernel32' name 'MultiByteToWideChar';
+function W32CreateFileW(AName: Pointer; AAccess, AShare: UInt32;
+  ASecurity: Pointer; ADisposition, AFlags: UInt32;
+  ATemplate: Pointer): Pointer; external 'kernel32' name 'CreateFileW';
+function W32SetConsoleCtrlHandler(AHandler: Pointer; AAdd: Int32): Int32;
+  external 'kernel32' name 'SetConsoleCtrlHandler';
+function W32GetStdHandle(AWhich: UInt32): Pointer;
+  external 'kernel32' name 'GetStdHandle';
+function W32GetCurrentProcess(): Pointer;
+  external 'kernel32' name 'GetCurrentProcess';
+function W32DuplicateHandle(ASourceProcess, ASource, ATargetProcess: Pointer;
+  ATarget: Pointer; AAccess: UInt32; AInherit: Int32;
+  AOptions: UInt32): Int32; external 'kernel32' name 'DuplicateHandle';
+
+{ An inheritable copy of the standard handle AWhich, or nil if there is none. }
+function InheritableStdHandle(AWhich: UInt32): Pointer;
+var
+  H, Copy: Pointer;
+begin
+  Result := nil;
+  H := W32GetStdHandle(AWhich);
+  if (H = nil) or (H = Pointer(-1)) then
+    Exit;
+  Copy := nil;
+  if W32DuplicateHandle(W32GetCurrentProcess(), H, W32GetCurrentProcess(),
+       @Copy, 0, 1, DUPLICATE_SAME_ACCESS) <> 0 then
+    Result := Copy;
+end;
+
+const
+  CP_UTF8 = 65001;
+
+var
+  { Ctrl-C while the debuggee runs breaks into it (SIGINT on POSIX) }
+  gWaitingProcess: Pointer = nil;
+  gInterruptRequested: Boolean = False;
+
+function CtrlHandler(ACtrlType: UInt32): Int32; cdecl;
+begin
+  Result := 0;
+  if ACtrlType > 1 then
+    Exit;  { only Ctrl-C and Ctrl-Break }
+  if gWaitingProcess <> nil then
+  begin
+    gInterruptRequested := True;
+    W32DebugBreakProcess(gWaitingProcess);
   end;
-  {$ENDIF}
-  {$IFDEF CPUI386}
-  TWinContext = packed record
-    ContextFlags: DWORD;
-    Dr0: DWORD;
-    Dr1: DWORD;
-    Dr2: DWORD;
-    Dr3: DWORD;
-    Dr6: DWORD;
-    Dr7: DWORD;
-    FloatSave: array[0..111] of Byte;
-    SegGs: DWORD;
-    SegFs: DWORD;
-    SegEs: DWORD;
-    SegDs: DWORD;
-    Edi: DWORD;
-    Esi: DWORD;
-    Ebx: DWORD;
-    Edx: DWORD;
-    Ecx: DWORD;
-    Eax: DWORD;
-    Ebp: DWORD;
-    Eip: DWORD;
-    SegCs: DWORD;
-    EFlags: DWORD;
-    Esp: DWORD;
-    SegSs: DWORD;
-    ExtendedRegisters: array[0..511] of Byte;
-  end;
-  {$ENDIF}
+  Result := 1;
+end;
 
-{ Windows API declarations }
-function DebugBreakProcess(Process: THandle): BOOL;
-  stdcall; external 'kernel32.dll';
-function DebugActiveProcess(dwProcessId: DWORD): BOOL;
-  stdcall; external 'kernel32.dll';
-function DebugActiveProcessStop(dwProcessId: DWORD): BOOL;
-  stdcall; external 'kernel32.dll';
+function GetU32(P: Pointer; AOff: Int): UInt32;
+begin
+  Result := PUInt32(P + AOff)^;
+end;
+
+function GetU64(P: Pointer; AOff: Int): UInt64;
+begin
+  Result := PUInt64(P + AOff)^;
+end;
+
+procedure SetU32(P: Pointer; AOff: Int; AValue: UInt32);
+begin
+  PUInt32(P + AOff)^ := AValue;
+end;
+
+procedure SetU64(P: Pointer; AOff: Int; AValue: UInt64);
+begin
+  PUInt64(P + AOff)^ := AValue;
+end;
+
+{ S as NUL-terminated UTF-16 in a block the caller frees with FreeMem }
+function WideZ(const S: String): Pointer;
+var
+  Len, N: Int32;
+begin
+  Len := Int32(Length(S));
+  N := 0;
+  if Len > 0 then
+    N := W32MultiByteToWideChar(CP_UTF8, 0, PChar(S), Len, nil, 0);
+  Result := GetMem((Int64(N) + 1) * 2);
+  if N > 0 then
+    W32MultiByteToWideChar(CP_UTF8, 0, PChar(S), Len, Result, N);
+  PUInt16(Result + Int64(N) * 2)^ := 0;
+end;
+
+{ One argument quoted by the rules CommandLineToArgvW reverses }
+function QuoteArg(const A: String): String;
+var
+  I, Slashes, K: Int;
+  C: Byte;
+begin
+  if (A <> '') and (Pos(' ', A) < 0) and (Pos(#9, A) < 0) and (Pos('"', A) < 0) then
+    Exit(A);
+  Result := '"';
+  Slashes := 0;
+  for I := 0 to Length(A) - 1 do
+  begin
+    C := A[I];
+    if C = Ord('\') then
+      Inc(Slashes)
+    else if C = Ord('"') then
+    begin
+      for K := 0 to Slashes do
+        Result := Result + '\';
+      Slashes := 0;
+    end
+    else
+      Slashes := 0;
+    Result := Result + Copy(A, I, 1);
+  end;
+  for K := 1 to Slashes do
+    Result := Result + '\';
+  Result := Result + '"';
+end;
+
+function ExceptionName(ACode: UInt32): String;
+begin
+  case ACode of
+    STATUS_ACCESS_VIOLATION: Result := 'access violation';
+    STATUS_IN_PAGE_ERROR: Result := 'in-page error';
+    STATUS_ILLEGAL_INSTRUCTION: Result := 'illegal instruction';
+    STATUS_ARRAY_BOUNDS_EXCEEDED: Result := 'array bounds exceeded';
+    STATUS_INTEGER_DIVIDE_BY_ZERO: Result := 'integer divide by zero';
+    STATUS_INTEGER_OVERFLOW: Result := 'integer overflow';
+    STATUS_PRIVILEGED_INSTRUCTION: Result := 'privileged instruction';
+    STATUS_STACK_OVERFLOW: Result := 'stack overflow';
+  else
+    if (ACode >= STATUS_FLOAT_FIRST) and (ACode <= STATUS_FLOAT_LAST) then
+      Result := 'floating-point exception'
+    else
+      Result := 'exception';
+  end;
+end;
+
+{ The exceptions a program does not expect to raise: the counterparts of
+  SIGSEGV, SIGILL, SIGFPE and SIGBUS, which stop the program on first
+  chance, before any handler of its own runs.  Any other first-chance
+  exception is the program's business and passes to it. }
+function IsFaultException(ACode: UInt32): Boolean;
+begin
+  Result := (ACode = STATUS_ACCESS_VIOLATION) or
+    (ACode = STATUS_IN_PAGE_ERROR) or
+    (ACode = STATUS_ILLEGAL_INSTRUCTION) or
+    (ACode = STATUS_ARRAY_BOUNDS_EXCEEDED) or
+    ((ACode >= STATUS_FLOAT_FIRST) and (ACode <= STATUS_FLOAT_LAST)) or
+    (ACode = STATUS_INTEGER_DIVIDE_BY_ZERO) or
+    (ACode = STATUS_INTEGER_OVERFLOW) or
+    (ACode = STATUS_PRIVILEGED_INSTRUCTION) or
+    (ACode = STATUS_STACK_OVERFLOW);
+end;
 
 { TWindowsDebugAdapter }
 
 constructor TWindowsDebugAdapter.Create;
 var
-  I: Integer;
+  I: Int;
 begin
-  inherited Create;
-  FillByte(FProcessInfo, SizeOf(FProcessInfo), 0);
+  inherited Create();
+  FProcess := nil;
+  FProcessId := 0;
   FAttached := False;
+  FHavePending := False;
+  FPendingStatus := DBG_CONTINUE;
   FLastBreakpointAddr := 0;
-  FLastBreakpointRBP := 0;
   FLastFiredWatchpoint := -1;
-  FMainThreadHandle := 0;
-  FProcessHandle := 0;
-  FProcessID := 0;
-  FInitialBreakpointHit := False;
+  FRedirectChildIO := False;
+  FSentinelAddr := 0;
   for I := 0 to 3 do
     FWatchSlots[I].Active := False;
+  FCtxMem := GetMem(CTX_SIZE + 16);
+  FCtx := Pointer((UInt64(FCtxMem) + 15) and not UInt64(15));
+  FEvent := GetMem(EV_SIZE);
+  W32SetConsoleCtrlHandler(Pointer(@CtrlHandler), 1);
 end;
 
 destructor TWindowsDebugAdapter.Destroy;
 begin
   if FAttached then
-    Detach;
-  inherited Destroy;
+    Detach();
+  FreeMem(FCtxMem);
+  FreeMem(FEvent);
+  inherited Destroy();
 end;
+
+{ ---- Threads ---- }
+
+function TWindowsDebugAdapter.ThreadIndex(ATid: UInt32): Int;
+var
+  I: Int;
+begin
+  Result := -1;
+  for I := 0 to High(FThreadIds) do
+    if FThreadIds[I] = ATid then
+      Exit(I);
+end;
+
+function TWindowsDebugAdapter.ThreadHandle(ATid: UInt32): Pointer;
+var
+  I: Int;
+begin
+  I := ThreadIndex(ATid);
+  if I < 0 then
+    Exit(nil);
+  Result := FThreadHandles[I];
+end;
+
+procedure TWindowsDebugAdapter.AddThread(ATid: UInt32; AHandle: Pointer; ATeb: UInt64);
+var
+  N: Int;
+begin
+  N := Length(FThreadIds);
+  SetLength(FThreadIds, N + 1);
+  SetLength(FThreadHandles, N + 1);
+  SetLength(FThreadTebs, N + 1);
+  FThreadIds[N] := ATid;
+  FThreadHandles[N] := AHandle;
+  FThreadTebs[N] := ATeb;
+end;
+
+procedure TWindowsDebugAdapter.RemoveThread(ATid: UInt32);
+var
+  I, J: Int;
+begin
+  I := ThreadIndex(ATid);
+  if I < 0 then
+    Exit;
+  for J := I to High(FThreadIds) - 1 do
+  begin
+    FThreadIds[J] := FThreadIds[J + 1];
+    FThreadHandles[J] := FThreadHandles[J + 1];
+    FThreadTebs[J] := FThreadTebs[J + 1];
+  end;
+  SetLength(FThreadIds, Length(FThreadIds) - 1);
+  SetLength(FThreadHandles, Length(FThreadHandles) - 1);
+  SetLength(FThreadTebs, Length(FThreadTebs) - 1);
+end;
+
+procedure TWindowsDebugAdapter.SuspendOthers(ATid: UInt32);
+var
+  I: Int;
+begin
+  for I := 0 to High(FThreadIds) do
+    if FThreadIds[I] <> ATid then
+      W32SuspendThread(FThreadHandles[I]);
+end;
+
+procedure TWindowsDebugAdapter.ResumeOthers(ATid: UInt32);
+var
+  I: Int;
+begin
+  for I := 0 to High(FThreadIds) do
+    if FThreadIds[I] <> ATid then
+      W32ResumeThread(FThreadHandles[I]);
+end;
+
+{ ---- Thread context ---- }
+
+function TWindowsDebugAdapter.LoadContext(ATid: UInt32; AFlags: UInt32): Boolean;
+var
+  H: Pointer;
+begin
+  Result := False;
+  H := ThreadHandle(ATid);
+  if H = nil then
+    Exit;
+  FillByte(PByte(FCtx)^, CTX_SIZE, 0);
+  SetU32(FCtx, CTX_FLAGS, AFlags);
+  Result := W32GetThreadContext(H, FCtx) <> 0;
+  if not Result and gVerbose then
+    WriteLn(StdErr, '[DEBUG] GetThreadContext failed for thread ', ATid,
+            ': error ', W32GetLastError());
+end;
+
+{ Writes back the context LoadContext read, with its flags }
+function TWindowsDebugAdapter.StoreContext(ATid: UInt32): Boolean;
+var
+  H: Pointer;
+begin
+  Result := False;
+  H := ThreadHandle(ATid);
+  if H = nil then
+    Exit;
+  Result := W32SetThreadContext(H, FCtx) <> 0;
+  if not Result and gVerbose then
+    WriteLn(StdErr, '[DEBUG] SetThreadContext failed for thread ', ATid,
+            ': error ', W32GetLastError());
+end;
+
+function TWindowsDebugAdapter.SetThreadPC(ATid: UInt32; APC: UInt64): Boolean;
+begin
+  Result := LoadContext(ATid, CONTEXT_CONTROL);
+  if not Result then
+    Exit;
+  SetU64(FCtx, CTX_RIP, APC);
+  Result := StoreContext(ATid);
+end;
+
+function TWindowsDebugAdapter.SetTrapFlag(ATid: UInt32; AOn: Boolean): Boolean;
+var
+  Flags: UInt32;
+begin
+  Result := LoadContext(ATid, CONTEXT_CONTROL);
+  if not Result then
+    Exit;
+  Flags := GetU32(FCtx, CTX_EFLAGS);
+  if AOn then
+    Flags := Flags or TRAP_FLAG
+  else
+    Flags := Flags and not UInt32(TRAP_FLAG);
+  SetU32(FCtx, CTX_EFLAGS, Flags);
+  Result := StoreContext(ATid);
+end;
+
+{ Debug registers are per thread: every thread gets the active slots }
+procedure TWindowsDebugAdapter.ApplyWatchpoints(ATid: UInt32);
+var
+  Slot: Int;
+  DR7: UInt64;
+begin
+  if not LoadContext(ATid, CONTEXT_DEBUG_REGISTERS) then
+    Exit;
+  DR7 := 0;
+  for Slot := 0 to 3 do
+  begin
+    if FWatchSlots[Slot].Active then
+    begin
+      SetU64(FCtx, CTX_DR0 + Slot * 8, FWatchSlots[Slot].Address);
+      DR7 := DR7 or (UInt64(1) shl (2 * Slot)) or
+        (FWatchSlots[Slot].CondCode shl (16 + 4 * Slot)) or
+        (FWatchSlots[Slot].LenCode shl (18 + 4 * Slot));
+    end
+    else
+      SetU64(FCtx, CTX_DR0 + Slot * 8, 0);
+  end;
+  SetU64(FCtx, CTX_DR7, DR7);
+  StoreContext(ATid);
+end;
+
+{ Whether the debug registers of ATid hold what ApplyWatchpoints wrote.  The
+  x64 emulator of Windows on Arm accepts SetThreadContext and drops them. }
+function TWindowsDebugAdapter.DebugRegistersTook(ATid: UInt32; ASlot: Int): Boolean;
+begin
+  Result := LoadContext(ATid, CONTEXT_DEBUG_REGISTERS) and
+    (GetU64(FCtx, CTX_DR0 + ASlot * 8) = FWatchSlots[ASlot].Address) and
+    ((GetU64(FCtx, CTX_DR7) and (UInt64(1) shl (2 * ASlot))) <> 0);
+end;
+
+procedure TWindowsDebugAdapter.RecordStopAt(ATid: UInt32; AAddr: UInt64);
+begin
+  FCurrentTid := ATid;
+  FLastBreakpointAddr := AAddr;
+  if LoadContext(ATid, CONTEXT_CONTROL) then
+    FLastBreakpointRBP := GetU64(FCtx, CTX_RBP);
+end;
+
+{ ---- Events ---- }
+
+procedure TWindowsDebugAdapter.ContinuePending();
+begin
+  if not FHavePending then
+    Exit;
+  W32ContinueDebugEvent(FProcessId, FPendingTid, FPendingStatus);
+  FHavePending := False;
+  FPendingStatus := DBG_CONTINUE;
+end;
+
+{ The process is gone: drop everything that described it }
+procedure TWindowsDebugAdapter.Forget();
+begin
+  FAttached := False;
+  FHavePending := False;
+  if FProcess <> nil then
+    W32CloseHandle(FProcess);
+  FProcess := nil;
+  FProcessId := 0;
+  SetLength(FThreadIds, 0);
+  SetLength(FThreadHandles, 0);
+  SetLength(FThreadTebs, 0);
+  SetLength(FBreakpoints, 0);
+end;
+
+{ Runs the debuggee until something the engine must see, and leaves that
+  event pending.  AStepTid is the thread a single step was started on, or
+  0: its trace trap is the stop the step waits for. }
+function TWindowsDebugAdapter.WaitStop(AStepTid: UInt32): TWinStopKind;
+var
+  Code, Tid, ExCode: UInt32;
+  U: Pointer;
+  Addr, DR6: UInt64;
+  Idx, Slot: Int;
+  FirstChance: Boolean;
+begin
+  U := FEvent + EV_U;
+  while True do
+  begin
+    gWaitingProcess := FProcess;
+    if W32WaitForDebugEvent(FEvent, INFINITE) = 0 then
+    begin
+      gWaitingProcess := nil;
+      WriteLn(StdErr, '[ERROR] WaitForDebugEvent failed: error ', W32GetLastError());
+      Exit(wskError);
+    end;
+    gWaitingProcess := nil;
+    Code := GetU32(FEvent, EV_CODE);
+    Tid := GetU32(FEvent, EV_TID);
+    FPendingTid := Tid;
+    FHavePending := True;
+    FPendingStatus := DBG_CONTINUE;
+
+    case Code of
+      CREATE_PROCESS_DEBUG_EVENT:
+      begin
+        if GetU64(U, 0) <> 0 then
+          W32CloseHandle(Pointer(GetU64(U, 0)));
+        FImageLoadAddr := GetU64(U, 24);
+        FMainTid := Tid;
+        FCurrentTid := Tid;
+        AddThread(Tid, Pointer(GetU64(U, 16)), GetU64(U, 40));
+      end;
+      CREATE_THREAD_DEBUG_EVENT:
+      begin
+        AddThread(Tid, Pointer(GetU64(U, 0)), GetU64(U, 8));
+        ApplyWatchpoints(Tid);
+      end;
+      EXIT_THREAD_DEBUG_EVENT:
+        RemoveThread(Tid);
+      LOAD_DLL_DEBUG_EVENT:
+        if GetU64(U, 0) <> 0 then
+          W32CloseHandle(Pointer(GetU64(U, 0)));
+      EXIT_PROCESS_DEBUG_EVENT:
+      begin
+        WriteLn(StdErr, '[INFO] Process exited with code ', GetU32(U, 0));
+        W32ContinueDebugEvent(FProcessId, Tid, DBG_CONTINUE);
+        Forget();
+        Exit(wskExited);
+      end;
+      EXCEPTION_DEBUG_EVENT:
+      begin
+        ExCode := GetU32(U, EX_CODE);
+        Addr := GetU64(U, EX_ADDRESS);
+        FirstChance := GetU32(U, EX_FIRST_CHANCE) <> 0;
+
+        if (ExCode = STATUS_BREAKPOINT) or (ExCode = STATUS_WX86_BREAKPOINT) then
+        begin
+          if (FSentinelAddr <> 0) and (Addr = FSentinelAddr) then
+          begin
+            SetThreadPC(Tid, Addr);
+            FCurrentTid := Tid;
+            Exit(wskSentinel);
+          end;
+          Idx := FindBreakpoint(Addr);
+          if (Idx >= 0) and FBreakpoints[Idx].Active then
+          begin
+            SetThreadPC(Tid, Addr);
+            RecordStopAt(Tid, Addr);
+            if gVerbose then
+              WriteLn(StdErr, '[INFO] Hit breakpoint at 0x', IntToHex(Addr, 16));
+            Exit(wskBreakpoint);
+          end;
+          if Idx >= 0 then
+          begin
+            { a hit queued before the breakpoint was removed: rerun the
+              instruction now restored there }
+            SetThreadPC(Tid, Addr);
+          end
+          else if gInterruptRequested then
+          begin
+            { DebugBreakProcess runs its INT3 on a thread of its own: report
+              the program's main thread instead }
+            gInterruptRequested := False;
+            WriteLn('');
+            WriteLn(StdErr, '[INFO] Interrupted');
+            if ThreadIndex(FMainTid) >= 0 then
+              Tid := FMainTid;
+            FCurrentTid := Tid;
+            if LoadContext(Tid, CONTEXT_CONTROL) then
+              RecordStopAt(Tid, GetU64(FCtx, CTX_RIP));
+            Exit(wskInterrupt);
+          end
+          else if not FInitialSeen then
+          begin
+            { the loader's breakpoint (launch) or the attach breakpoint }
+            FInitialSeen := True;
+            if ThreadIndex(FMainTid) >= 0 then
+              Tid := FMainTid;
+            FCurrentTid := Tid;
+            Exit(wskInitial);
+          end
+          else
+          begin
+            { an INT3 compiled into the program: stop after it }
+            WriteLn(StdErr, '[INFO] Program breakpoint instruction at $', IntToHex(Addr, 16));
+            RecordStopAt(Tid, Addr + 1);
+            Exit(wskBreakpoint);
+          end;
+        end
+        else if (ExCode = STATUS_SINGLE_STEP) or (ExCode = STATUS_WX86_SINGLE_STEP) then
+        begin
+          DR6 := 0;
+          if LoadContext(Tid, CONTEXT_DEBUG_REGISTERS) then
+          begin
+            DR6 := GetU64(FCtx, CTX_DR6);
+            SetU64(FCtx, CTX_DR6, 0);
+            StoreContext(Tid);
+          end;
+          if (DR6 and $F) <> 0 then
+          begin
+            Slot := -1;
+            if (DR6 and 1) <> 0 then Slot := 0
+            else if (DR6 and 2) <> 0 then Slot := 1
+            else if (DR6 and 4) <> 0 then Slot := 2
+            else if (DR6 and 8) <> 0 then Slot := 3;
+            FLastFiredWatchpoint := Slot;
+            if LoadContext(Tid, CONTEXT_CONTROL) then
+              RecordStopAt(Tid, GetU64(FCtx, CTX_RIP));
+            if gVerbose then
+              WriteLn(StdErr, '[DEBUG] Hardware watchpoint hit: slot ', Slot);
+            Exit(wskWatchpoint);
+          end;
+          if (AStepTid <> 0) and (Tid = AStepTid) then
+          begin
+            FCurrentTid := Tid;
+            Exit(wskStep);
+          end;
+          { a stray trace trap: nothing to report }
+        end
+        else if FirstChance and not IsFaultException(ExCode) then
+          FPendingStatus := DBG_EXCEPTION_NOT_HANDLED
+        else
+        begin
+          WriteLn(StdErr, '[INFO] Process received exception $', IntToHex(ExCode, 8),
+                  ' (', ExceptionName(ExCode), ')');
+          { continuing hands the exception to the program }
+          FPendingStatus := DBG_EXCEPTION_NOT_HANDLED;
+          RecordStopAt(Tid, Addr);
+          Exit(wskException);
+        end;
+      end;
+    end;
+    ContinuePending();
+  end;
+end;
+
+{ ---- Launch, attach, detach ---- }
 
 function TWindowsDebugAdapter.Launch(const BinaryPath: String): Boolean;
 var
-  StartupInfo: TStartupInfo;
-  DebugEvent: TDebugEvent;
+  StartupInfo: array[0..103] of Byte;
+  ProcInfo: array[0..23] of Byte;
+  Security: array[0..23] of Byte;
   CommandLine: String;
-  I: Integer;
+  App, Cmd, NulName: Pointer;
+  Nul: Pointer;
+  Std: array[0..2] of Pointer;
+  Inherit: Int32;
+  I: Int;
+  Kind: TWinStopKind;
+  SI, PI, SA: Pointer;
 begin
   Result := False;
 
@@ -283,88 +854,110 @@ begin
   if gVerbose then
     WriteLn(StdErr, '[INFO] Launching program: ', BinaryPath);
 
+  SI := @StartupInfo[0];
+  PI := @ProcInfo[0];
+  SA := @Security[0];
   FillByte(StartupInfo, SizeOf(StartupInfo), 0);
-  StartupInfo.cb := SizeOf(StartupInfo);
-  FillByte(FProcessInfo, SizeOf(FProcessInfo), 0);
-
-  CommandLine := '"' + BinaryPath + '"';
-  for I := 0 to High(FCommandLineArgs) do
-    CommandLine := CommandLine + ' ' + FCommandLineArgs[I];
-
-  if not CreateProcess(
-    PChar(BinaryPath),
-    PChar(CommandLine),
-    nil,
-    nil,
-    False,
-    DEBUG_PROCESS or DEBUG_ONLY_THIS_PROCESS or CREATE_NEW_PROCESS_GROUP,
-    nil,
-    nil,
-    StartupInfo,
-    FProcessInfo) then
+  FillByte(ProcInfo, SizeOf(ProcInfo), 0);
+  SetU32(SI, 0, 104);
+  Inherit := 0;
+  Nul := nil;
+  Std[0] := nil;
+  Std[1] := nil;
+  Std[2] := nil;
+  if FRedirectChildIO then
   begin
-    WriteLn(StdErr, '[ERROR] Failed to create process: ', SysErrorMessage(GetLastError));
-    Exit;
+    { the counterpart of /dev/null: the child must not share pdr's
+      standard handles, which carry the session }
+    FillByte(Security, SizeOf(Security), 0);
+    SetU32(SA, 0, 24);
+    SetU32(SA, 16, 1);
+    NulName := WideZ('NUL');
+    Nul := W32CreateFileW(NulName, GENERIC_READ or GENERIC_WRITE,
+      FILE_SHARE_READ or FILE_SHARE_WRITE, SA, OPEN_EXISTING, 0, nil);
+    FreeMem(NulName);
+    if Nul = Pointer(-1) then
+      Nul := nil;
+    if Nul <> nil then
+    begin
+      SetU32(SI, 60, STARTF_USESTDHANDLES);
+      SetU64(SI, 80, UInt64(Nul));
+      SetU64(SI, 88, UInt64(Nul));
+      SetU64(SI, 96, UInt64(Nul));
+      Inherit := 1;
+    end;
+  end
+  else
+  begin
+    { Pass the standard handles pdr has now, as a POSIX child inherits fds
+      0 to 2: pdr-dap points them away from its protocol channel before it
+      launches anything.  Windows would otherwise give a console child the
+      console, or nothing. }
+    Std[0] := InheritableStdHandle(STD_INPUT_HANDLE);
+    Std[1] := InheritableStdHandle(STD_OUTPUT_HANDLE);
+    Std[2] := InheritableStdHandle(STD_ERROR_HANDLE);
+    if (Std[0] <> nil) or (Std[1] <> nil) or (Std[2] <> nil) then
+    begin
+      SetU32(SI, 60, STARTF_USESTDHANDLES);
+      SetU64(SI, 80, UInt64(Std[0]));
+      SetU64(SI, 88, UInt64(Std[1]));
+      SetU64(SI, 96, UInt64(Std[2]));
+      Inherit := 1;
+    end;
   end;
 
-  FProcessHandle := FProcessInfo.hProcess;
-  FMainThreadHandle := FProcessInfo.hThread;
-  FProcessID := FProcessInfo.dwProcessId;
-  FAttached := True;
-  FInitialBreakpointHit := False;
+  CommandLine := QuoteArg(BinaryPath);
+  for I := 0 to High(FCommandLineArgs) do
+    CommandLine := CommandLine + ' ' + QuoteArg(FCommandLineArgs[I]);
 
-  { Wait for the initial debug events (CREATE_PROCESS, initial breakpoint) }
-  while not FInitialBreakpointHit do
-  begin
-    if not WaitForDebugEvent(DebugEvent, INFINITE) then
+  App := WideZ(BinaryPath);
+  Cmd := WideZ(CommandLine);
+  try
+    if W32CreateProcessW(App, Cmd, nil, nil, Inherit,
+         DEBUG_ONLY_THIS_PROCESS or CREATE_NEW_PROCESS_GROUP,
+         nil, nil, SI, PI) = 0 then
     begin
-      WriteLn(StdErr, '[ERROR] WaitForDebugEvent failed: ', SysErrorMessage(GetLastError));
-      FAttached := False;
+      WriteLn(StdErr, '[ERROR] Failed to create process: error ', W32GetLastError());
       Exit;
     end;
-
-    case DebugEvent.dwDebugEventCode of
-      CREATE_PROCESS_DEBUG_EVENT:
-      begin
-        if gVerbose then
-          WriteLn(StdErr, '[INFO] Process created, PID=', FProcessID);
-        { Close the image file handle returned by the event }
-        if DebugEvent.CreateProcessInfo.hFile <> 0 then
-          CloseHandle(DebugEvent.CreateProcessInfo.hFile);
-        ContinueDebugEvent(FProcessID, DebugEvent.dwThreadId, DBG_CONTINUE);
-      end;
-      EXCEPTION_DEBUG_EVENT:
-      begin
-        if DebugEvent.Exception.ExceptionRecord.ExceptionCode = STATUS_BREAKPOINT then
-        begin
-          FInitialBreakpointHit := True;
-          { Do NOT continue — leave the process paused at the entry point }
-          ContinueDebugEvent(FProcessID, DebugEvent.dwThreadId, DBG_CONTINUE);
-          if gVerbose then
-          begin
-            WriteLn(StdErr, '[INFO] Child process stopped at entry point');
-            WriteLn(StdErr, '[INFO] Debugger has control (process is paused)');
-          end;
-        end
-        else
-          ContinueDebugEvent(FProcessID, DebugEvent.dwThreadId,
-                             DBG_EXCEPTION_NOT_HANDLED);
-      end;
-      LOAD_DLL_DEBUG_EVENT:
-      begin
-        if DebugEvent.LoadDll.hFile <> 0 then
-          CloseHandle(DebugEvent.LoadDll.hFile);
-        ContinueDebugEvent(FProcessID, DebugEvent.dwThreadId, DBG_CONTINUE);
-      end;
-    else
-      ContinueDebugEvent(FProcessID, DebugEvent.dwThreadId, DBG_CONTINUE);
-    end;
+  finally
+    FreeMem(App);
+    FreeMem(Cmd);
+    if Nul <> nil then
+      W32CloseHandle(Nul);
+    for I := 0 to 2 do
+      if Std[I] <> nil then
+        W32CloseHandle(Std[I]);
   end;
 
+  FProcess := Pointer(GetU64(PI, 0));
+  W32CloseHandle(Pointer(GetU64(PI, 8)));
+  FProcessId := GetU32(PI, 16);
+  FAttached := True;
+  FInitialSeen := False;
+
+  { Run the loader to its breakpoint: the image is mapped, its threads are
+    known, and the program has not started }
+  Kind := WaitStop(0);
+  while (Kind <> wskInitial) and (Kind <> wskExited) and (Kind <> wskError) do
+  begin
+    ContinuePending();
+    Kind := WaitStop(0);
+  end;
+  if Kind <> wskInitial then
+    Exit;
+
+  if gVerbose then
+  begin
+    WriteLn(StdErr, '[INFO] Child process created with PID ', FProcessId);
+    WriteLn(StdErr, '[INFO] Debugger has control (process is paused)');
+  end;
   Result := True;
 end;
 
-function TWindowsDebugAdapter.Attach(PID: Integer): Boolean;
+function TWindowsDebugAdapter.Attach(PID: Int): Boolean;
+var
+  Kind: TWinStopKind;
 begin
   Result := False;
 
@@ -374,32 +967,39 @@ begin
     Exit;
   end;
 
-  if not DebugActiveProcess(DWORD(PID)) then
+  FProcess := W32OpenProcess(PROCESS_ALL_ACCESS, 0, UInt32(PID));
+  if FProcess = nil then
   begin
-    WriteLn(StdErr, '[ERROR] Failed to attach to process ', PID, ': ',
-            SysErrorMessage(GetLastError));
+    WriteLn(StdErr, '[ERROR] Failed to open process ', PID, ': error ', W32GetLastError());
+    Exit;
+  end;
+  if W32DebugActiveProcess(UInt32(PID)) = 0 then
+  begin
+    WriteLn(StdErr, '[ERROR] Failed to attach to process ', PID, ': error ', W32GetLastError());
+    W32CloseHandle(FProcess);
+    FProcess := nil;
     Exit;
   end;
 
-  { Open the process handle for memory access }
-  FProcessHandle := OpenProcess(PROCESS_ALL_ACCESS, False, DWORD(PID));
-  if FProcessHandle = 0 then
-  begin
-    WriteLn(StdErr, '[ERROR] Failed to open process handle: ', SysErrorMessage(GetLastError));
-    DebugActiveProcessStop(DWORD(PID));
-    Exit;
-  end;
-
-  FProcessID := DWORD(PID);
+  FProcessId := UInt32(PID);
   FAttached := True;
-  FInitialBreakpointHit := False;
+  FInitialSeen := False;
+  Kind := WaitStop(0);
+  while (Kind <> wskInitial) and (Kind <> wskExited) and (Kind <> wskError) do
+  begin
+    ContinuePending();
+    Kind := WaitStop(0);
+  end;
+  if Kind <> wskInitial then
+    Exit;
+
   WriteLn(StdErr, '[INFO] Successfully attached to PID ', PID);
   Result := True;
 end;
 
 function TWindowsDebugAdapter.Detach: Boolean;
 var
-  I: Integer;
+  I: Int;
 begin
   Result := False;
 
@@ -409,46 +1009,87 @@ begin
     Exit(True);
   end;
 
-  if Length(FBreakpoints) > 0 then
-  begin
-    if gVerbose then
-      WriteLn(StdErr, '[INFO] Removing all breakpoints before detach');
-    for I := 0 to High(FBreakpoints) do
-    begin
-      if FBreakpoints[I].Active then
-        RemoveBreakpoint(FBreakpoints[I].Address);
-    end;
-    SetLength(FBreakpoints, 0);
-  end;
+  for I := 0 to High(FBreakpoints) do
+    if FBreakpoints[I].Active then
+      RemoveBreakpoint(FBreakpoints[I].Address);
+  SetLength(FBreakpoints, 0);
+  for I := 0 to 3 do
+    if FWatchSlots[I].Active then
+      ClearWatchpoint(I);
 
-  if not DebugActiveProcessStop(FProcessID) then
+  FPendingStatus := DBG_CONTINUE;
+  ContinuePending();
+  if W32DebugActiveProcessStop(FProcessId) = 0 then
   begin
-    WriteLn(StdErr, '[ERROR] Failed to detach from process: ', SysErrorMessage(GetLastError));
+    WriteLn(StdErr, '[ERROR] Failed to detach from process: error ', W32GetLastError());
     Exit;
   end;
 
-  if FProcessHandle <> 0 then
-    CloseHandle(FProcessHandle);
-  if FMainThreadHandle <> 0 then
-    CloseHandle(FMainThreadHandle);
-
   if gVerbose then
-    WriteLn(StdErr, '[INFO] Detached from PID ', FProcessID);
-
-  FAttached := False;
-  FProcessHandle := 0;
-  FMainThreadHandle := 0;
-  FProcessID := 0;
+    WriteLn(StdErr, '[INFO] Detached from PID ', FProcessId);
+  Forget();
   Result := True;
+end;
+
+{ ---- Running ---- }
+
+{ One instruction on thread ATid alone }
+function TWindowsDebugAdapter.SingleStep(ATid: UInt32): TWinStopKind;
+begin
+  if not SetTrapFlag(ATid, True) then
+    Exit(wskError);
+  SuspendOthers(ATid);
+  FPendingStatus := DBG_CONTINUE;
+  ContinuePending();
+  Result := WaitStop(ATid);
+  if FAttached then
+  begin
+    ResumeOthers(ATid);
+    SetTrapFlag(ATid, False);
+  end;
+end;
+
+function TWindowsDebugAdapter.StepOverBreakpointAtPC(out Stepped: Boolean;
+  out Kind: TWinStopKind): Boolean;
+var
+  PC: UInt64;
+  Idx: Int;
+  Tid: UInt32;
+begin
+  Result := False;
+  Stepped := False;
+  Kind := wskStep;
+  Tid := FCurrentTid;
+  if not LoadContext(Tid, CONTEXT_CONTROL) then
+    Exit;
+  PC := GetU64(FCtx, CTX_RIP);
+  Idx := FindBreakpoint(PC);
+  if (Idx < 0) or not FBreakpoints[Idx].Active then
+    Exit(True);
+
+  if not WriteCodeByte(PC, FBreakpoints[Idx].OriginalData) then
+  begin
+    WriteLn(StdErr, '[ERROR] Failed to restore original instruction');
+    Exit;
+  end;
+  Kind := SingleStep(Tid);
+  Stepped := True;
+  if not FAttached then
+    Exit(True);  { the process ended: there is nothing to re-insert into }
+  if not WriteCodeByte(PC, INT3_OPCODE) then
+  begin
+    WriteLn(StdErr, '[ERROR] Failed to re-insert breakpoint');
+    Exit;
+  end;
+  Result := Kind <> wskError;
 end;
 
 function TWindowsDebugAdapter.Resume: Boolean;
 var
-  DebugEvent: TDebugEvent;
-  ContinueStatus: DWORD;
-  ExCode: DWORD;
-  WatchSlot: Integer;
-  Ctx: TWinContext;
+  Stepped: Boolean;
+  Kind: TWinStopKind;
+  Idx: Int;
+  PC: UInt64;
 begin
   Result := False;
   FLastFiredWatchpoint := -1;
@@ -459,121 +1100,38 @@ begin
     Exit;
   end;
 
-  { Resume the process by entering the debug event loop }
-  ContinueDebugEvent(FProcessID, 0, DBG_CONTINUE);
-
-  while True do
+  { Resuming from a breakpoint: run the instruction under it first }
+  if FPendingStatus = DBG_CONTINUE then
   begin
-    if not WaitForDebugEvent(DebugEvent, INFINITE) then
-    begin
-      WriteLn(StdErr, '[ERROR] WaitForDebugEvent failed: ', SysErrorMessage(GetLastError));
+    if not StepOverBreakpointAtPC(Stepped, Kind) then
       Exit;
-    end;
-
-    case DebugEvent.dwDebugEventCode of
-      EXCEPTION_DEBUG_EVENT:
+    if Stepped then
+    begin
+      if Kind <> wskStep then
+        Exit(Kind <> wskError);
+      { the step landed on another active breakpoint: that is a hit }
+      if LoadContext(FCurrentTid, CONTEXT_CONTROL) then
       begin
-        ExCode := DebugEvent.Exception.ExceptionRecord.ExceptionCode;
-
-        if ExCode = STATUS_BREAKPOINT then
+        PC := GetU64(FCtx, CTX_RIP);
+        Idx := FindBreakpoint(PC);
+        if (Idx >= 0) and FBreakpoints[Idx].Active then
         begin
-          if not HandleBreakpointHit(FMainThreadHandle) then
-          begin
-            WriteLn(StdErr, '[ERROR] Failed to handle breakpoint');
-            ContinueDebugEvent(FProcessID, DebugEvent.dwThreadId, DBG_CONTINUE);
-            Exit;
-          end;
-          ContinueDebugEvent(FProcessID, DebugEvent.dwThreadId, DBG_CONTINUE);
-          Result := True;
-          Exit;
-        end
-        else if ExCode = STATUS_SINGLE_STEP then
-        begin
-          { Check if it was a watchpoint (DR6) }
-          FillByte(Ctx, SizeOf(Ctx), 0);
-          Ctx.ContextFlags := CONTEXT_DEBUG_REGISTERS_FLAG;
-          if GetThreadContext(FMainThreadHandle, Ctx) then
-          begin
-            if (Ctx.Dr6 and $F) <> 0 then
-            begin
-              WatchSlot := -1;
-              if (Ctx.Dr6 and 1) <> 0 then WatchSlot := 0
-              else if (Ctx.Dr6 and 2) <> 0 then WatchSlot := 1
-              else if (Ctx.Dr6 and 4) <> 0 then WatchSlot := 2
-              else if (Ctx.Dr6 and 8) <> 0 then WatchSlot := 3;
-              FLastFiredWatchpoint := WatchSlot;
-
-              { Clear DR6 }
-              Ctx.Dr6 := 0;
-              SetThreadContext(FMainThreadHandle, Ctx);
-
-              if gVerbose then
-                WriteLn(StdErr, '[DEBUG] Hardware watchpoint hit: slot ', WatchSlot);
-
-              ContinueDebugEvent(FProcessID, DebugEvent.dwThreadId, DBG_CONTINUE);
-              Result := True;
-              Exit;
-            end;
-          end;
-
-          { Regular single-step — shouldn't happen during continue, but handle it }
-          ContinueDebugEvent(FProcessID, DebugEvent.dwThreadId, DBG_CONTINUE);
-          Result := True;
-          Exit;
-        end
-        else if (ExCode = STATUS_ACCESS_VIOLATION) or
-                (ExCode = STATUS_STACK_OVERFLOW) then
-        begin
-          WriteLn(StdErr, '[INFO] Process received exception $', IntToHex(ExCode, 8));
-          ContinueDebugEvent(FProcessID, DebugEvent.dwThreadId,
-                             DBG_EXCEPTION_NOT_HANDLED);
-          Result := True;
-          Exit;
-        end
-        else
-        begin
-          { First-chance exception — pass to application }
-          if DebugEvent.Exception.dwFirstChance <> 0 then
-            ContinueDebugEvent(FProcessID, DebugEvent.dwThreadId,
-                               DBG_EXCEPTION_NOT_HANDLED)
-          else
-          begin
-            WriteLn(StdErr, '[INFO] Unhandled exception $', IntToHex(ExCode, 8));
-            ContinueDebugEvent(FProcessID, DebugEvent.dwThreadId,
-                               DBG_EXCEPTION_NOT_HANDLED);
-            Result := True;
-            Exit;
-          end;
+          RecordStopAt(FCurrentTid, PC);
+          Exit(True);
         end;
       end;
-      EXIT_PROCESS_DEBUG_EVENT:
-      begin
-        WriteLn(StdErr, '[INFO] Process exited with code ',
-                DebugEvent.ExitProcess.dwExitCode);
-        ContinueDebugEvent(FProcessID, DebugEvent.dwThreadId, DBG_CONTINUE);
-        FAttached := False;
-        FProcessHandle := 0;
-        FMainThreadHandle := 0;
-        FProcessID := 0;
-        Result := True;
-        Exit;
-      end;
-      LOAD_DLL_DEBUG_EVENT:
-      begin
-        if DebugEvent.LoadDll.hFile <> 0 then
-          CloseHandle(DebugEvent.LoadDll.hFile);
-        ContinueDebugEvent(FProcessID, DebugEvent.dwThreadId, DBG_CONTINUE);
-      end;
-    else
-      ContinueDebugEvent(FProcessID, DebugEvent.dwThreadId, DBG_CONTINUE);
     end;
   end;
+
+  ContinuePending();
+  Kind := WaitStop(0);
+  Result := Kind <> wskError;
 end;
 
 function TWindowsDebugAdapter.Step: Boolean;
 var
-  Ctx: TWinContext;
-  DebugEvent: TDebugEvent;
+  Stepped: Boolean;
+  Kind: TWinStopKind;
 begin
   Result := False;
 
@@ -583,382 +1141,185 @@ begin
     Exit;
   end;
 
-  { Set the trap flag (TF) in EFLAGS to trigger single-step }
-  FillByte(Ctx, SizeOf(Ctx), 0);
-  Ctx.ContextFlags := CONTEXT_FULL_FLAG;
-  if not GetThreadContext(FMainThreadHandle, Ctx) then
-  begin
-    WriteLn(StdErr, '[ERROR] Failed to get thread context for step: ',
-            SysErrorMessage(GetLastError));
+  { On a breakpoint, stepping over it IS the single step }
+  if not StepOverBreakpointAtPC(Stepped, Kind) then
     Exit;
-  end;
-
-  Ctx.EFlags := Ctx.EFlags or TRAP_FLAG;
-
-  if not SetThreadContext(FMainThreadHandle, Ctx) then
-  begin
-    WriteLn(StdErr, '[ERROR] Failed to set trap flag: ', SysErrorMessage(GetLastError));
+  if not Stepped then
+    Kind := SingleStep(FCurrentTid);
+  if Kind = wskError then
     Exit;
-  end;
-
-  { Continue and wait for the single-step exception }
-  ContinueDebugEvent(FProcessID, 0, DBG_CONTINUE);
-
-  while True do
+  if Kind = wskStep then
   begin
-    if not WaitForDebugEvent(DebugEvent, INFINITE) then
-    begin
-      WriteLn(StdErr, '[ERROR] WaitForDebugEvent failed during step: ',
-              SysErrorMessage(GetLastError));
-      Exit;
-    end;
-
-    case DebugEvent.dwDebugEventCode of
-      EXCEPTION_DEBUG_EVENT:
-      begin
-        if DebugEvent.Exception.ExceptionRecord.ExceptionCode = STATUS_SINGLE_STEP then
-        begin
-          if gVerbose then WriteLn(StdErr, '[INFO] Step complete');
-          ContinueDebugEvent(FProcessID, DebugEvent.dwThreadId, DBG_CONTINUE);
-          Result := True;
-          Exit;
-        end
-        else
-        begin
-          ContinueDebugEvent(FProcessID, DebugEvent.dwThreadId,
-                             DBG_EXCEPTION_NOT_HANDLED);
-        end;
-      end;
-      EXIT_PROCESS_DEBUG_EVENT:
-      begin
-        WriteLn(StdErr, '[INFO] Process exited during step with code ',
-                DebugEvent.ExitProcess.dwExitCode);
-        ContinueDebugEvent(FProcessID, DebugEvent.dwThreadId, DBG_CONTINUE);
-        FAttached := False;
-        FProcessHandle := 0;
-        FMainThreadHandle := 0;
-        FProcessID := 0;
-        Result := True;
-        Exit;
-      end;
-    else
-      ContinueDebugEvent(FProcessID, DebugEvent.dwThreadId, DBG_CONTINUE);
-    end;
+    if gVerbose then
+      WriteLn(StdErr, '[INFO] Step complete');
+    { The program now stops here: locals, evaluation and the next step
+      anchor on this address, not on the breakpoint hit before the step. }
+    if LoadContext(FCurrentTid, CONTEXT_CONTROL) then
+      RecordStopAt(FCurrentTid, GetU64(FCtx, CTX_RIP));
   end;
-end;
-
-function TWindowsDebugAdapter.ReadMemory(Address: QWord; Size: Cardinal;
-  out Buffer): Boolean;
-var
-  BytesRead: {$IFDEF CPUX86_64}QWord{$ELSE}DWORD{$ENDIF};
-begin
-  Result := False;
-
-  if not FAttached then
-  begin
-    WriteLn(StdErr, '[ERROR] Not attached to any process');
-    Exit;
-  end;
-
-  if not ReadProcessMemory(FProcessHandle, Pointer(PtrUInt(Address)),
-                           @Buffer, Size, BytesRead) then
-  begin
-    WriteLn(StdErr, '[ERROR] Failed to read memory at $', IntToHex(Address, 16),
-            ': ', SysErrorMessage(GetLastError));
-    Exit;
-  end;
-
   Result := True;
 end;
 
-function TWindowsDebugAdapter.WriteMemory(Address: QWord; Size: Cardinal;
-  const Buffer): Boolean;
+{ ---- Memory ---- }
+
+function TWindowsDebugAdapter.ReadMemory(Address: UInt64; Size: UInt32; Buffer: Pointer): Boolean;
 var
-  BytesWritten: {$IFDEF CPUX86_64}QWord{$ELSE}DWORD{$ENDIF};
+  Done: UInt64;
 begin
   Result := False;
-
   if not FAttached then
   begin
     WriteLn(StdErr, '[ERROR] Not attached to any process');
     Exit;
   end;
+  if Size = 0 then
+    Exit(True);
+  Done := 0;
+  if (W32ReadProcessMemory(FProcess, Pointer(Address), Buffer, Size, @Done) = 0) or
+     (Done <> Size) then
+  begin
+    if gVerbose then
+      WriteLn(StdErr, '[ERROR] Failed to read memory at $', IntToHex(Address, 16),
+              ': error ', W32GetLastError());
+    Exit;
+  end;
+  Result := True;
+end;
 
-  if not WriteProcessMemory(FProcessHandle, Pointer(PtrUInt(Address)),
-                            @Buffer, Size, BytesWritten) then
+function TWindowsDebugAdapter.WriteMemory(Address: UInt64; Size: UInt32; Buffer: Pointer): Boolean;
+var
+  Done: UInt64;
+begin
+  Result := False;
+  if not FAttached then
+  begin
+    WriteLn(StdErr, '[ERROR] Not attached to any process');
+    Exit;
+  end;
+  if Size = 0 then
+    Exit(True);
+  Done := 0;
+  if (W32WriteProcessMemory(FProcess, Pointer(Address), Buffer, Size, @Done) = 0) or
+     (Done <> Size) then
   begin
     WriteLn(StdErr, '[ERROR] Failed to write memory at $', IntToHex(Address, 16),
-            ': ', SysErrorMessage(GetLastError));
+            ': error ', W32GetLastError());
     Exit;
   end;
-
-  { Flush instruction cache in case we wrote to code }
-  FlushInstructionCache(FProcessHandle, Pointer(PtrUInt(Address)), Size);
-
+  W32FlushInstructionCache(FProcess, Pointer(Address), Size);
   Result := True;
 end;
 
+function TWindowsDebugAdapter.ReadCodeByte(Address: UInt64; out Value: Byte): Boolean;
+begin
+  Value := 0;
+  Result := ReadMemory(Address, 1, @Value);
+end;
 
-{ The debuggee runs natively, so its instruction set is the one this adapter
-  is built for }
+function TWindowsDebugAdapter.WriteCodeByte(Address: UInt64; Value: Byte): Boolean;
+begin
+  Result := WriteMemory(Address, 1, @Value);
+end;
+
 function TWindowsDebugAdapter.GetCpuArch(): TCpuArch;
 begin
-  {$IFDEF CPUX86_64}
   Result := caX86_64;
-  {$ENDIF}
-  {$IFDEF CPUI386}
-  Result := caI386;
-  {$ENDIF}
-  {$IFDEF CPUAARCH64}
-  Result := caAArch64;
-  {$ENDIF}
-  {$IFDEF CPUARM}
-  Result := caARM;
-  {$ENDIF}
 end;
 
-{ End the debuggee }
 function TWindowsDebugAdapter.KillProcess(): Boolean;
+var
+  Kind: TWinStopKind;
+  Guard: Int;
 begin
-  Result := FProcessHandle <> 0;
-  if Result then
-    Result := TerminateProcess(FProcessHandle, 1);
+  Result := FAttached and (FProcess <> nil);
+  if not Result then
+    Exit;
+  W32TerminateProcess(FProcess, 1);
+  FPendingStatus := DBG_CONTINUE;
+  Guard := 0;
+  repeat
+    ContinuePending();
+    Kind := WaitStop(0);
+    Inc(Guard);
+  until (Kind = wskExited) or (Kind = wskError) or (Guard > 1000);
 end;
+
+{ ---- Registers ---- }
 
 function TWindowsDebugAdapter.GetRegisters(out Regs: TRegisters): Boolean;
 var
-  Ctx: TWinContext;
+  I: Int;
 begin
   Result := False;
-
+  FillByte(Regs, SizeOf(Regs), 0);
   if not FAttached then
   begin
     WriteLn(StdErr, '[ERROR] Not attached to any process');
     Exit;
   end;
-
-  FillByte(Ctx, SizeOf(Ctx), 0);
-  Ctx.ContextFlags := CONTEXT_FULL_FLAG;
-
-  if not GetThreadContext(FMainThreadHandle, Ctx) then
-  begin
-    WriteLn(StdErr, '[ERROR] Failed to get thread context: ', SysErrorMessage(GetLastError));
+  if not LoadContext(FCurrentTid, CONTEXT_FULL) then
     Exit;
-  end;
-
-  {$IFDEF CPUX86_64}
-  Regs.R[X86_RAX] := Ctx.Rax;
-  Regs.R[X86_RBX] := Ctx.Rbx;
-  Regs.R[X86_RCX] := Ctx.Rcx;
-  Regs.R[X86_RDX] := Ctx.Rdx;
-  Regs.R[X86_RSI] := Ctx.Rsi;
-  Regs.R[X86_RDI] := Ctx.Rdi;
-  Regs.R[X86_RBP] := Ctx.Rbp;
-  Regs.SP := Ctx.Rsp;
-  Regs.R[X86_R8] := Ctx.R[X86_R8];
-  Regs.R[X86_R9] := Ctx.R[X86_R9];
-  Regs.R[X86_R10] := Ctx.R[X86_R10];
-  Regs.R[X86_R11] := Ctx.R[X86_R11];
-  Regs.R[X86_R12] := Ctx.R[X86_R12];
-  Regs.R[X86_R13] := Ctx.R[X86_R13];
-  Regs.R[X86_R14] := Ctx.R[X86_R14];
-  Regs.R[X86_R15] := Ctx.R[X86_R15];
-  Regs.PC := Ctx.Rip;
-  Regs.Flags := Ctx.EFlags;
-  {$ENDIF}
-
-  {$IFDEF CPUI386}
-  Regs.R[I386_EAX] := Ctx.Eax;
-  Regs.R[I386_EBX] := Ctx.Ebx;
-  Regs.R[I386_ECX] := Ctx.Ecx;
-  Regs.R[I386_EDX] := Ctx.Edx;
-  Regs.R[I386_ESI] := Ctx.Esi;
-  Regs.R[I386_EDI] := Ctx.Edi;
-  Regs.R[I386_EBP] := Ctx.Ebp;
-  Regs.SP := Ctx.Esp;
-  Regs.PC := Ctx.Eip;
-  Regs.Flags := Ctx.EFlags;
-  {$ENDIF}
-
+  Regs.R[X86_RAX] := GetU64(FCtx, CTX_RAX);
+  Regs.R[X86_RBX] := GetU64(FCtx, CTX_RBX);
+  Regs.R[X86_RCX] := GetU64(FCtx, CTX_RCX);
+  Regs.R[X86_RDX] := GetU64(FCtx, CTX_RDX);
+  Regs.R[X86_RSI] := GetU64(FCtx, CTX_RSI);
+  Regs.R[X86_RDI] := GetU64(FCtx, CTX_RDI);
+  Regs.R[X86_RBP] := GetU64(FCtx, CTX_RBP);
+  for I := 0 to 7 do
+    Regs.R[X86_R8 + I] := GetU64(FCtx, CTX_R8 + I * 8);
+  Regs.SP := GetU64(FCtx, CTX_RSP);
+  Regs.PC := GetU64(FCtx, CTX_RIP);
+  Regs.Flags := GetU32(FCtx, CTX_EFLAGS);
   Result := True;
 end;
 
 function TWindowsDebugAdapter.SetRegisters(const Regs: TRegisters): Boolean;
 var
-  Ctx: TWinContext;
+  I: Int;
 begin
   Result := False;
-
   if not FAttached then
   begin
     WriteLn(StdErr, '[ERROR] Not attached to any process');
     Exit;
   end;
-
-  FillByte(Ctx, SizeOf(Ctx), 0);
-  Ctx.ContextFlags := CONTEXT_FULL_FLAG;
-
-  if not GetThreadContext(FMainThreadHandle, Ctx) then
-  begin
-    WriteLn(StdErr, '[ERROR] Failed to get current thread context: ',
-            SysErrorMessage(GetLastError));
+  if not LoadContext(FCurrentTid, CONTEXT_FULL) then
     Exit;
-  end;
-
-  {$IFDEF CPUX86_64}
-  Ctx.Rax := Regs.R[X86_RAX];
-  Ctx.Rbx := Regs.R[X86_RBX];
-  Ctx.Rcx := Regs.R[X86_RCX];
-  Ctx.Rdx := Regs.R[X86_RDX];
-  Ctx.Rsi := Regs.R[X86_RSI];
-  Ctx.Rdi := Regs.R[X86_RDI];
-  Ctx.Rbp := Regs.R[X86_RBP];
-  Ctx.Rsp := Regs.SP;
-  Ctx.R[X86_R8] := Regs.R[X86_R8];
-  Ctx.R[X86_R9] := Regs.R[X86_R9];
-  Ctx.R[X86_R10] := Regs.R[X86_R10];
-  Ctx.R[X86_R11] := Regs.R[X86_R11];
-  Ctx.R[X86_R12] := Regs.R[X86_R12];
-  Ctx.R[X86_R13] := Regs.R[X86_R13];
-  Ctx.R[X86_R14] := Regs.R[X86_R14];
-  Ctx.R[X86_R15] := Regs.R[X86_R15];
-  Ctx.Rip := Regs.PC;
-  Ctx.EFlags := Regs.Flags;
-  {$ENDIF}
-
-  {$IFDEF CPUI386}
-  Ctx.Eax := Regs.R[I386_EAX];
-  Ctx.Ebx := Regs.R[I386_EBX];
-  Ctx.Ecx := Regs.R[I386_ECX];
-  Ctx.Edx := Regs.R[I386_EDX];
-  Ctx.Esi := Regs.R[I386_ESI];
-  Ctx.Edi := Regs.R[I386_EDI];
-  Ctx.Ebp := Regs.R[I386_EBP];
-  Ctx.Esp := Regs.SP;
-  Ctx.Eip := Regs.PC;
-  Ctx.EFlags := Regs.Flags;
-  {$ENDIF}
-
-  if not SetThreadContext(FMainThreadHandle, Ctx) then
-  begin
-    WriteLn(StdErr, '[ERROR] Failed to set thread context: ', SysErrorMessage(GetLastError));
-    Exit;
-  end;
-
-  Result := True;
+  SetU64(FCtx, CTX_RAX, Regs.R[X86_RAX]);
+  SetU64(FCtx, CTX_RBX, Regs.R[X86_RBX]);
+  SetU64(FCtx, CTX_RCX, Regs.R[X86_RCX]);
+  SetU64(FCtx, CTX_RDX, Regs.R[X86_RDX]);
+  SetU64(FCtx, CTX_RSI, Regs.R[X86_RSI]);
+  SetU64(FCtx, CTX_RDI, Regs.R[X86_RDI]);
+  SetU64(FCtx, CTX_RBP, Regs.R[X86_RBP]);
+  for I := 0 to 7 do
+    SetU64(FCtx, CTX_R8 + I * 8, Regs.R[X86_R8 + I]);
+  SetU64(FCtx, CTX_RSP, Regs.SP);
+  SetU64(FCtx, CTX_RIP, Regs.PC);
+  SetU32(FCtx, CTX_EFLAGS, UInt32(Regs.Flags));
+  Result := StoreContext(FCurrentTid);
 end;
 
-function TWindowsDebugAdapter.HandleBreakpointHit(ThreadHandle: THandle): Boolean;
+{ ---- Breakpoints ---- }
+
+function TWindowsDebugAdapter.FindBreakpoint(Address: UInt64): Int;
 var
-  Regs: TRegisters;
-  BreakpointAddr: QWord;
-  Idx: Integer;
-  OrigByte: Byte;
-  Ctx: TWinContext;
-  DebugEvent: TDebugEvent;
-begin
-  Result := False;
-
-  if not GetRegisters(Regs) then
-  begin
-    WriteLn(StdErr, '[ERROR] Failed to get registers after breakpoint');
-    Exit;
-  end;
-
-  {$IFDEF CPUX86_64}
-  BreakpointAddr := Regs.PC - 1;
-  {$ENDIF}
-  {$IFDEF CPUI386}
-  BreakpointAddr := Regs.PC - 1;
-  {$ENDIF}
-
-  FLastBreakpointAddr := BreakpointAddr;
-  {$IFDEF CPUX86_64}
-  FLastBreakpointRBP := Regs.R[X86_RBP];
-  {$ENDIF}
-  {$IFDEF CPUI386}
-  FLastBreakpointRBP := Regs.R[I386_EBP];
-  {$ENDIF}
-
-  Idx := FindBreakpoint(BreakpointAddr);
-  if Idx < 0 then
-  begin
-    WriteLn(StdErr, '[WARN] Breakpoint hit at unknown address: 0x', IntToHex(BreakpointAddr, 16));
-    Exit(True);
-  end;
-
-  if gVerbose then
-    WriteLn(StdErr, '[INFO] Hit breakpoint at 0x', IntToHex(BreakpointAddr, 16));
-
-  { Back up instruction pointer }
-  {$IFDEF CPUX86_64}
-  Regs.PC := BreakpointAddr;
-  {$ENDIF}
-  {$IFDEF CPUI386}
-  Regs.PC := BreakpointAddr;
-  {$ENDIF}
-
-  if not SetRegisters(Regs) then
-  begin
-    WriteLn(StdErr, '[ERROR] Failed to restore instruction pointer');
-    Exit;
-  end;
-
-  { Restore original byte }
-  OrigByte := FBreakpoints[Idx].OriginalByte;
-  if not WriteMemory(BreakpointAddr, 1, OrigByte) then
-  begin
-    WriteLn(StdErr, '[ERROR] Failed to restore original instruction');
-    Exit;
-  end;
-
-  { Set trap flag for single-step }
-  FillByte(Ctx, SizeOf(Ctx), 0);
-  Ctx.ContextFlags := CONTEXT_FULL_FLAG;
-  GetThreadContext(ThreadHandle, Ctx);
-  Ctx.EFlags := Ctx.EFlags or TRAP_FLAG;
-  SetThreadContext(ThreadHandle, Ctx);
-
-  { Continue and wait for single-step }
-  ContinueDebugEvent(FProcessID, 0, DBG_CONTINUE);
-
-  if not WaitForDebugEvent(DebugEvent, 5000) then
-  begin
-    WriteLn(StdErr, '[ERROR] Timeout waiting for single-step after breakpoint');
-    Exit;
-  end;
-
-  { Re-insert the breakpoint }
-  OrigByte := $CC;
-  if not WriteMemory(BreakpointAddr, 1, OrigByte) then
-  begin
-    WriteLn(StdErr, '[ERROR] Failed to re-insert breakpoint');
-    Exit;
-  end;
-
-  Result := True;
-end;
-
-function TWindowsDebugAdapter.FindBreakpoint(Address: QWord): Integer;
-var
-  I: Integer;
+  I: Int;
 begin
   Result := -1;
   for I := 0 to High(FBreakpoints) do
-  begin
     if FBreakpoints[I].Address = Address then
       Exit(I);
-  end;
 end;
 
-function TWindowsDebugAdapter.SetBreakpoint(Address: QWord): Boolean;
+function TWindowsDebugAdapter.SetBreakpoint(Address: UInt64): Boolean;
 var
-  OrigByte, TrapByte: Byte;
-  Idx: Integer;
+  OrigByte: Byte;
+  Idx: Int;
   BpInfo: TBreakpointInfo;
 begin
   Result := False;
-
   if not FAttached then
   begin
     WriteLn(StdErr, '[ERROR] Not attached to any process');
@@ -972,202 +1333,108 @@ begin
     begin
       WriteLn(StdErr, '[WARN] Breakpoint already set at $', IntToHex(Address, 16));
       Exit(True);
-    end
-    else
-    begin
-      TrapByte := $CC;
-      if not WriteMemory(Address, 1, TrapByte) then
-      begin
-        WriteLn(StdErr, '[ERROR] Failed to reactivate breakpoint: ', SysErrorMessage(GetLastError));
-        Exit(False);
-      end;
-      FBreakpoints[Idx].Active := True;
-      if gVerbose then
-        WriteLn(StdErr, '[INFO] Reactivated breakpoint at $', IntToHex(Address, 16));
-      Exit(True);
     end;
+    if not WriteCodeByte(Address, INT3_OPCODE) then
+    begin
+      WriteLn(StdErr, '[ERROR] Failed to reactivate breakpoint at $', IntToHex(Address, 16));
+      Exit;
+    end;
+    FBreakpoints[Idx].Active := True;
+    Exit(True);
   end;
 
-  { Read original byte }
-  if not ReadMemory(Address, 1, OrigByte) then
+  if not ReadCodeByte(Address, OrigByte) then
   begin
-    WriteLn(StdErr, '[ERROR] Failed to read memory for breakpoint: ', SysErrorMessage(GetLastError));
+    WriteLn(StdErr, '[ERROR] Failed to read memory for breakpoint at $', IntToHex(Address, 16));
     Exit;
   end;
-
+  if not WriteCodeByte(Address, INT3_OPCODE) then
+  begin
+    WriteLn(StdErr, '[ERROR] Failed to set breakpoint at $', IntToHex(Address, 16));
+    Exit;
+  end;
   BpInfo.Address := Address;
-  BpInfo.OriginalByte := OrigByte;
+  BpInfo.OriginalData := OrigByte;
   BpInfo.Active := True;
-
-  { Write INT3 }
-  TrapByte := $CC;
-  if not WriteMemory(Address, 1, TrapByte) then
-  begin
-    WriteLn(StdErr, '[ERROR] Failed to set breakpoint: ', SysErrorMessage(GetLastError));
-    Exit;
-  end;
-
   SetLength(FBreakpoints, Length(FBreakpoints) + 1);
   FBreakpoints[High(FBreakpoints)] := BpInfo;
-
   if gVerbose then
     WriteLn(StdErr, '[INFO] Breakpoint set at $', IntToHex(Address, 16));
   Result := True;
 end;
 
-function TWindowsDebugAdapter.RemoveBreakpoint(Address: QWord): Boolean;
+function TWindowsDebugAdapter.RemoveBreakpoint(Address: UInt64): Boolean;
 var
-  Idx: Integer;
+  Idx: Int;
 begin
   Result := False;
-
   if not FAttached then
   begin
     WriteLn(StdErr, '[ERROR] Not attached to any process');
     Exit;
   end;
-
   Idx := FindBreakpoint(Address);
   if Idx < 0 then
   begin
     WriteLn(StdErr, '[ERROR] No breakpoint found at $', IntToHex(Address, 16));
     Exit;
   end;
-
   if not FBreakpoints[Idx].Active then
-  begin
-    WriteLn(StdErr, '[WARN] Breakpoint at $', IntToHex(Address, 16), ' already removed');
     Exit(True);
-  end;
-
-  if not WriteMemory(Address, 1, FBreakpoints[Idx].OriginalByte) then
+  if not WriteCodeByte(Address, FBreakpoints[Idx].OriginalData) then
   begin
-    WriteLn(StdErr, '[ERROR] Failed to remove breakpoint: ', SysErrorMessage(GetLastError));
+    WriteLn(StdErr, '[ERROR] Failed to remove breakpoint at $', IntToHex(Address, 16));
     Exit;
   end;
-
   FBreakpoints[Idx].Active := False;
-
-  if gVerbose then
-    WriteLn(StdErr, '[INFO] Breakpoint removed from $', IntToHex(Address, 16));
   Result := True;
 end;
 
-function TWindowsDebugAdapter.GetCurrentAddress: QWord;
-var
-  Regs: TRegisters;
+function TWindowsDebugAdapter.GetCurrentAddress: UInt64;
 begin
   Result := 0;
-  if not FAttached then Exit;
-  if not GetRegisters(Regs) then Exit;
-  {$IFDEF CPUX86_64}
-  Result := Regs.PC;
-  {$ENDIF}
-  {$IFDEF CPUI386}
-  Result := Regs.PC;
-  {$ENDIF}
+  if FAttached and LoadContext(FCurrentTid, CONTEXT_CONTROL) then
+    Result := GetU64(FCtx, CTX_RIP);
 end;
 
-function TWindowsDebugAdapter.GetFrameBasePointer: QWord;
-var
-  Regs: TRegisters;
+function TWindowsDebugAdapter.GetFrameBasePointer: UInt64;
 begin
   Result := 0;
-  if not FAttached then Exit;
-  if not GetRegisters(Regs) then Exit;
-  {$IFDEF CPUX86_64}
-  Result := Regs.R[X86_RBP];
-  {$ENDIF}
-  {$IFDEF CPUI386}
-  Result := Regs.R[I386_EBP];
-  {$ENDIF}
+  if FAttached and LoadContext(FCurrentTid, CONTEXT_CONTROL) then
+    Result := GetU64(FCtx, CTX_RBP);
 end;
 
-function TWindowsDebugAdapter.GetLastBreakpointAddress: QWord;
+function TWindowsDebugAdapter.GetLastBreakpointAddress: UInt64;
 begin
   Result := FLastBreakpointAddr;
 end;
 
-function TWindowsDebugAdapter.GetLastBreakpointRBP: QWord;
+function TWindowsDebugAdapter.GetLastBreakpointRBP: UInt64;
 begin
   Result := FLastBreakpointRBP;
 end;
 
 function TWindowsDebugAdapter.SetCommandLineArgs(const Args: array of String): Boolean;
 var
-  I: Integer;
+  I: Int;
 begin
   SetLength(FCommandLineArgs, Length(Args));
   for I := 0 to High(Args) do
     FCommandLineArgs[I] := Args[I];
-
   if Length(Args) > 0 then
     WriteLn(StdErr, '[INFO] Set command-line arguments: ', JoinStr(' ', Args));
-
   Result := True;
 end;
 
-{ Hardware watchpoints via debug registers in CONTEXT }
+{ ---- Watchpoints ---- }
 
-procedure TWindowsDebugAdapter.UpdateDebugRegisters(ThreadHandle: THandle);
+function TWindowsDebugAdapter.SetWatchpoint(Address: UInt64; Size: Byte;
+  WatchType: TWatchpointType): Int;
 var
-  Ctx: TWinContext;
-  I: Integer;
-  DR7: QWord;
-  CondCode, LenCode: QWord;
-begin
-  FillByte(Ctx, SizeOf(Ctx), 0);
-  Ctx.ContextFlags := CONTEXT_DEBUG_REGISTERS_FLAG;
-
-  if not GetThreadContext(ThreadHandle, Ctx) then
-    Exit;
-
-  DR7 := 0;
-
-  for I := 0 to 3 do
-  begin
-    if FWatchSlots[I].Active then
-    begin
-      case I of
-        0: Ctx.Dr0 := {$IFDEF CPUX86_64}FWatchSlots[I].Address{$ELSE}DWORD(FWatchSlots[I].Address){$ENDIF};
-        1: Ctx.Dr1 := {$IFDEF CPUX86_64}FWatchSlots[I].Address{$ELSE}DWORD(FWatchSlots[I].Address){$ENDIF};
-        2: Ctx.Dr2 := {$IFDEF CPUX86_64}FWatchSlots[I].Address{$ELSE}DWORD(FWatchSlots[I].Address){$ENDIF};
-        3: Ctx.Dr3 := {$IFDEF CPUX86_64}FWatchSlots[I].Address{$ELSE}DWORD(FWatchSlots[I].Address){$ENDIF};
-      end;
-
-      { Enable local breakpoint for this slot }
-      DR7 := DR7 or (QWord(1) shl (2 * I));
-
-      { Condition: 01=write, 11=read/write }
-      CondCode := 1; { Default: write-only }
-      { Length encoding }
-      case FWatchSlots[I].Size of
-        1: LenCode := 0;
-        2: LenCode := 1;
-        4: LenCode := 3;
-        8: LenCode := 2;
-      else
-        LenCode := 0;
-      end;
-
-      DR7 := DR7 or (CondCode shl (16 + 4 * I));
-      DR7 := DR7 or (LenCode shl (18 + 4 * I));
-    end;
-  end;
-
-  Ctx.Dr7 := {$IFDEF CPUX86_64}DR7{$ELSE}DWORD(DR7){$ENDIF};
-  Ctx.Dr6 := 0;
-
-  SetThreadContext(ThreadHandle, Ctx);
-end;
-
-function TWindowsDebugAdapter.SetWatchpoint(Address: QWord; Size: Byte;
-  WatchType: TWatchpointType): Integer;
-var
-  Slot: Integer;
+  Slot, I: Int;
+  LenCode: UInt64;
 begin
   Result := -1;
-
   if not FAttached then
   begin
     WriteLn(StdErr, '[ERROR] Not attached to any process');
@@ -1175,263 +1442,245 @@ begin
   end;
 
   Slot := -1;
-  for Result := 0 to 3 do
-    if not FWatchSlots[Result].Active then
+  for I := 0 to 3 do
+    if not FWatchSlots[I].Active then
     begin
-      Slot := Result;
+      Slot := I;
       Break;
     end;
-
   if Slot = -1 then
   begin
     WriteLn(StdErr, '[ERROR] All 4 hardware watchpoint slots are in use');
-    Result := -1;
     Exit;
   end;
 
   case Size of
-    1, 2, 4, 8: ;
+    1: LenCode := 0;
+    2: LenCode := 1;
+    4: LenCode := 3;
+    8: LenCode := 2;
   else
     WriteLn(StdErr, '[ERROR] Unsupported watchpoint size: ', Size, ' (must be 1, 2, 4, or 8)');
-    Result := -1;
     Exit;
   end;
 
   FWatchSlots[Slot].Address := Address;
-  FWatchSlots[Slot].Size := Size;
+  FWatchSlots[Slot].LenCode := LenCode;
+  if WatchType = wtWrite then
+    FWatchSlots[Slot].CondCode := 1
+  else
+    FWatchSlots[Slot].CondCode := 3;
   FWatchSlots[Slot].Active := True;
-
-  UpdateDebugRegisters(FMainThreadHandle);
+  for I := 0 to High(FThreadIds) do
+    ApplyWatchpoints(FThreadIds[I]);
+  if not DebugRegistersTook(FCurrentTid, Slot) then
+  begin
+    FWatchSlots[Slot].Active := False;
+    for I := 0 to High(FThreadIds) do
+      ApplyWatchpoints(FThreadIds[I]);
+    WriteLn(StdErr, '[ERROR] Hardware watchpoints are not available for this ',
+            'process: its debug registers do not keep a value (an x64 program ',
+            'under emulation on Windows on Arm has none)');
+    Exit;
+  end;
 
   if gVerbose then
     WriteLn(StdErr, '[DEBUG] Watchpoint set in slot ', Slot,
             ' at 0x', IntToHex(Address, 16), ' size=', Size);
-
   Result := Slot;
 end;
 
-function TWindowsDebugAdapter.ClearWatchpoint(Slot: Integer): Boolean;
+function TWindowsDebugAdapter.ClearWatchpoint(Slot: Int): Boolean;
+var
+  I: Int;
 begin
   Result := False;
-
   if (Slot < 0) or (Slot > 3) then
   begin
     WriteLn(StdErr, '[ERROR] Invalid watchpoint slot: ', Slot);
     Exit;
   end;
-
-  if not FWatchSlots[Slot].Active then
+  if FWatchSlots[Slot].Active then
   begin
-    if gVerbose then WriteLn(StdErr, '[INFO] Watchpoint slot ', Slot, ' already inactive');
-    Result := True;
-    Exit;
+    FWatchSlots[Slot].Active := False;
+    for I := 0 to High(FThreadIds) do
+      ApplyWatchpoints(FThreadIds[I]);
   end;
-
-  FWatchSlots[Slot].Active := False;
-
-  UpdateDebugRegisters(FMainThreadHandle);
-
-  if gVerbose then
-    WriteLn(StdErr, '[DEBUG] Watchpoint slot ', Slot, ' cleared');
-
   Result := True;
 end;
 
-function TWindowsDebugAdapter.GetFiredWatchpoint: Integer;
+function TWindowsDebugAdapter.GetFiredWatchpoint: Int;
 begin
   Result := FLastFiredWatchpoint;
 end;
 
-function TWindowsDebugAdapter.InjectCall(MethodAddr, SelfPtr: QWord;
-  ManagedReturn: Boolean; out RetValue: QWord): Boolean;
-{$IFDEF CPUX86_64}
+{ ---- Call injection ---- }
+
+{ Runs MethodAddr(SelfPtr) on the stopped thread and returns to where it
+  stopped.  The return address is the stopped PC, patched with an INT3
+  sentinel; the other threads stay suspended, so the call runs alone. }
+function TWindowsDebugAdapter.InjectCall(MethodAddr, SelfPtr: UInt64;
+  ManagedReturn: Boolean; out RetValue: UInt64): Boolean;
 const
   MAX_ITERATIONS = 1000;
 var
   SavedRegs, NewRegs, RetRegs: TRegisters;
-  SentinelAddr: QWord;
-  OrigByte, TrapByte: Byte;
-  NewRSP, ResultBufAddr: QWord;
-  ReturnAddr: QWord;
-  ZeroBuf: QWord;
-  DebugEvent: TDebugEvent;
-  Iterations: Integer;
-  StoppedAddr: QWord;
-  BpIdx: Integer;
+  SentinelAddr, NewRSP, ResultBufAddr, ReturnAddr, ZeroBuf: UInt64;
+  SavedLastAddr, SavedLastRBP: UInt64;
+  OrigByte: Byte;
+  Iterations: Int;
+  Tid: UInt32;
+  Kind: TWinStopKind;
+  Stepped: Boolean;
 begin
   Result := False;
   RetValue := 0;
-
   if not FAttached then
   begin
     WriteLn(StdErr, '[ERROR] InjectCall: not attached to any process');
     Exit;
   end;
-
   if not GetRegisters(SavedRegs) then
-  begin
-    WriteLn(StdErr, '[ERROR] InjectCall: failed to save registers');
     Exit;
-  end;
+  Tid := FCurrentTid;
+  SavedLastAddr := FLastBreakpointAddr;
+  SavedLastRBP := FLastBreakpointRBP;
 
   SentinelAddr := SavedRegs.PC;
-
-  if not ReadMemory(SentinelAddr, 1, OrigByte) then
-  begin
-    WriteLn(StdErr, '[ERROR] InjectCall: failed to read memory at sentinel');
+  if not ReadCodeByte(SentinelAddr, OrigByte) then
     Exit;
-  end;
-
-  TrapByte := $CC;
-  if not WriteMemory(SentinelAddr, 1, TrapByte) then
-  begin
-    WriteLn(StdErr, '[ERROR] InjectCall: failed to write INT3 sentinel');
+  if not WriteCodeByte(SentinelAddr, INT3_OPCODE) then
     Exit;
-  end;
 
-  NewRSP := (SavedRegs.SP - 128 - 8) and QWord($FFFFFFFFFFFFFFF0);
-
+  NewRSP := (SavedRegs.SP - 128 - 8) and UInt64($FFFFFFFFFFFFFFF0);
   ResultBufAddr := 0;
   if ManagedReturn then
   begin
     ResultBufAddr := NewRSP - 8;
-    NewRSP := (NewRSP - 16) and QWord($FFFFFFFFFFFFFFF0);
+    NewRSP := (NewRSP - 16) and UInt64($FFFFFFFFFFFFFFF0);
     ZeroBuf := 0;
-    if not WriteMemory(ResultBufAddr, 8, ZeroBuf) then
+    if not WriteMemory(ResultBufAddr, 8, @ZeroBuf) then
     begin
-      WriteLn(StdErr, '[ERROR] InjectCall: failed to zero result buffer');
-      WriteMemory(SentinelAddr, 1, OrigByte);
+      WriteCodeByte(SentinelAddr, OrigByte);
       Exit;
     end;
   end;
-
+  { the call's return address, as a CALL would leave it }
+  NewRSP := NewRSP - 8;
   ReturnAddr := SentinelAddr;
-  if not WriteMemory(NewRSP, 8, ReturnAddr) then
+  if not WriteMemory(NewRSP, 8, @ReturnAddr) then
   begin
-    WriteLn(StdErr, '[ERROR] InjectCall: failed to write return address');
-    WriteMemory(SentinelAddr, 1, OrigByte);
+    WriteCodeByte(SentinelAddr, OrigByte);
     Exit;
   end;
 
-  { Windows x86_64 calling convention: RCX = first param (Self) }
   NewRegs := SavedRegs;
   NewRegs.PC := MethodAddr;
   NewRegs.SP := NewRSP;
-  NewRegs.R[X86_RCX] := SelfPtr;
+  NewRegs.R[X86_RDI] := SelfPtr;
   if ManagedReturn then
-    NewRegs.R[X86_RDX] := ResultBufAddr;
-
+    NewRegs.R[X86_RSI] := ResultBufAddr;
   if not SetRegisters(NewRegs) then
   begin
-    WriteLn(StdErr, '[ERROR] InjectCall: failed to set registers');
-    WriteMemory(SentinelAddr, 1, OrigByte);
+    WriteCodeByte(SentinelAddr, OrigByte);
     Exit;
   end;
 
-  if gVerbose then
-    WriteLn(StdErr, '[DEBUG] InjectCall: calling $', IntToHex(MethodAddr, 16),
-            ' Self=$', IntToHex(SelfPtr, 16),
-            ' RSP=$', IntToHex(NewRSP, 16));
-
+  FSentinelAddr := SentinelAddr;
+  SuspendOthers(Tid);
   Iterations := 0;
   repeat
-    ContinueDebugEvent(FProcessID, 0, DBG_CONTINUE);
-
-    if not WaitForDebugEvent(DebugEvent, 10000) then
+    FPendingStatus := DBG_CONTINUE;
+    ContinuePending();
+    Kind := WaitStop(0);
+    if Kind = wskSentinel then
     begin
-      WriteLn(StdErr, '[ERROR] InjectCall: timeout waiting for debug event');
+      if GetRegisters(RetRegs) then
+      begin
+        RetValue := RetRegs.R[X86_RAX];
+        if ManagedReturn then
+          RetValue := ResultBufAddr;
+        Result := True;
+      end;
       Break;
     end;
-
-    if DebugEvent.dwDebugEventCode = EXIT_PROCESS_DEBUG_EVENT then
+    if (Kind = wskExited) or (Kind = wskError) then
     begin
-      WriteLn(StdErr, '[ERROR] InjectCall: process terminated during injection');
-      FAttached := False;
+      WriteLn(StdErr, '[ERROR] InjectCall: process ended during the call');
+      FSentinelAddr := 0;
       Exit;
     end;
-
-    if DebugEvent.dwDebugEventCode <> EXCEPTION_DEBUG_EVENT then
+    if Kind = wskBreakpoint then
     begin
-      ContinueDebugEvent(FProcessID, DebugEvent.dwThreadId, DBG_CONTINUE);
-      Inc(Iterations);
-      Continue;
+      { a user breakpoint inside the called code: run past it }
+      if not StepOverBreakpointAtPC(Stepped, Kind) then
+        Break;
     end;
-
-    if DebugEvent.Exception.ExceptionRecord.ExceptionCode <> STATUS_BREAKPOINT then
-    begin
-      ContinueDebugEvent(FProcessID, DebugEvent.dwThreadId,
-                         DBG_EXCEPTION_NOT_HANDLED);
-      Inc(Iterations);
-      Continue;
-    end;
-
-    if not GetRegisters(RetRegs) then
-      Break;
-    StoppedAddr := RetRegs.PC - 1;
-
-    if StoppedAddr = SentinelAddr then
-    begin
-      RetValue := RetRegs.R[X86_RAX];
-      if ManagedReturn then
-        RetValue := ResultBufAddr;
-      Result := True;
-      Break;
-    end;
-
-    BpIdx := FindBreakpoint(StoppedAddr);
-    if BpIdx >= 0 then
-    begin
-      if gVerbose then
-        WriteLn(StdErr, '[DEBUG] InjectCall: hit user breakpoint at $',
-                IntToHex(StoppedAddr, 16), ' — stepping past');
-      RetRegs.PC := StoppedAddr;
-      SetRegisters(RetRegs);
-      WriteMemory(StoppedAddr, 1, FBreakpoints[BpIdx].OriginalByte);
-      Step;
-      TrapByte := $CC;
-      WriteMemory(StoppedAddr, 1, TrapByte);
-    end;
-
     Inc(Iterations);
   until Iterations >= MAX_ITERATIONS;
-
+  FSentinelAddr := 0;
   if Iterations >= MAX_ITERATIONS then
-    WriteLn(StdErr, '[ERROR] InjectCall: timeout — iteration limit reached');
+    WriteLn(StdErr, '[ERROR] InjectCall: timeout - iteration limit reached');
 
-  WriteMemory(SentinelAddr, 1, OrigByte);
+  ResumeOthers(Tid);
+  FCurrentTid := Tid;
+  WriteCodeByte(SentinelAddr, OrigByte);
   SetRegisters(SavedRegs);
-
-  if gVerbose and Result then
-    WriteLn(StdErr, '[DEBUG] InjectCall: completed, RetValue=$', IntToHex(RetValue, 16));
+  FLastBreakpointAddr := SavedLastAddr;
+  FLastBreakpointRBP := SavedLastRBP;
 end;
-{$ELSE}
-begin
-  Result := False;
-  RetValue := 0;
-  WriteLn(StdErr, '[ERROR] InjectCall: only supported on x86_64');
-end;
-{$ENDIF}
 
 function TWindowsDebugAdapter.SendInterrupt: Boolean;
 begin
   Result := False;
-  if (FProcessHandle = 0) or (not FAttached) then
+  if (FProcess = nil) or not FAttached then
     Exit;
-  Result := DebugBreakProcess(FProcessHandle);
+  gInterruptRequested := True;
+  Result := W32DebugBreakProcess(FProcess) <> 0;
 end;
 
-function TWindowsDebugAdapter.GetLoadBase(const BinaryPath: String): QWord;
+{ OPDF addresses assume the image's preferred base; ASLR places it
+  elsewhere.  The engine adds what this returns to every address, so it is
+  the slide itself, as on macOS. }
+function TWindowsDebugAdapter.GetLoadBase(const BinaryPath: String): UInt64;
+var
+  Reader: TPEBinaryReader;
 begin
-  { TODO: Use NtQueryInformationProcess or EnumProcessModules to read
-    the actual load base for ASLR-enabled Windows PE binaries. }
   Result := 0;
+  if FImageLoadAddr = 0 then
+    Exit;
+  try
+    Reader := TPEBinaryReader.Create(BinaryPath);
+    try
+      Result := FImageLoadAddr - Reader.ImageBase;
+    finally
+      Reader.Free();
+    end;
+  except
+    on E: Exception do
+      Result := 0;
+  end;
+  if gVerbose then
+    WriteLn(StdErr, '[DEBUG] Image loaded at $', IntToHex(FImageLoadAddr, 16),
+            ', slide $', IntToHex(Result, 16));
 end;
 
-function TWindowsDebugAdapter.GetTLSBase: QWord;
+{ The executable's TLS block: TEB.ThreadLocalStoragePointer[0] (an
+  executable's TLS index is 0), where the PE TLS model addresses threadvars }
+function TWindowsDebugAdapter.GetTLSBase: UInt64;
+var
+  I: Int;
+  TlsArray: UInt64;
 begin
-  { TODO: Use NtQueryInformationThread(ThreadBasicInformation) to read
-    the TEB address, then dereference the TLS pointer — untested. }
   Result := 0;
+  I := ThreadIndex(FCurrentTid);
+  if (I < 0) or (FThreadTebs[I] = 0) then
+    Exit;
+  TlsArray := 0;
+  if not ReadMemory(FThreadTebs[I] + TEB_TLS_POINTER, 8, @TlsArray) or (TlsArray = 0) then
+    Exit;
+  if not ReadMemory(TlsArray, 8, @Result) then
+    Result := 0;
 end;
 
 {$ENDIF} { WINDOWS }

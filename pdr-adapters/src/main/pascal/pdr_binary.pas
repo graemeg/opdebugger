@@ -75,6 +75,7 @@ type
     FMachine: UInt16;
     FSectionHeaderOffset: Int64;
     FNumberOfSections: UInt16;
+    FImageBase: UInt64;
 
     function ReadPEHeaders: Boolean;
     function FindSectionByName(const Name: String;
@@ -86,6 +87,10 @@ type
     function FindSymbolAddress(const Name: String): UInt64;
     function GetPointerSize: Byte;
     function GetArchitecture: TTargetArch;
+    { The address the image is linked for (the optional header's
+      ImageBase): OPDF addresses assume it, and a loader that places the
+      image elsewhere (ASLR) slides them by the difference. }
+    property ImageBase: UInt64 read FImageBase;
   end;
 
 
@@ -831,8 +836,11 @@ var
   PESig: UInt32;
   COFFHeader: TPECOFFHeader;
   OptMagic: UInt16;
+  OptStart: Int64;
+  Base32: UInt32;
 begin
   Result := False;
+  FImageBase := 0;
 
   if FStream.Size() < SizeOf(DOSHeader) then
     Exit;
@@ -860,10 +868,24 @@ begin
   { Determine PE32 vs PE32+ from optional header magic }
   if COFFHeader.SizeOfOptionalHeader > 0 then
   begin
+    OptStart := FStream.Position();
     ReadExact(FStream, @OptMagic, 2);
     FIs64Bit := (OptMagic = PE_OPT_MAGIC_64);
+    { ImageBase follows the standard fields: at 24 in PE32+ (8 bytes), at
+      28 in PE32 (4 bytes, after BaseOfData) }
+    if FIs64Bit then
+    begin
+      FStream.Seek(OptStart + 24, soBeginning);
+      ReadExact(FStream, @FImageBase, 8);
+    end
+    else
+    begin
+      FStream.Seek(OptStart + 28, soBeginning);
+      ReadExact(FStream, @Base32, 4);
+      FImageBase := Base32;
+    end;
     { Skip rest of optional header }
-    FStream.Seek(FStream.Position() - 2 + COFFHeader.SizeOfOptionalHeader, soBeginning);
+    FStream.Seek(OptStart + COFFHeader.SizeOfOptionalHeader, soBeginning);
   end
   else
     FIs64Bit := False;

@@ -42,10 +42,33 @@ PDR_BIN="${PDR_BIN:-$PROJECT_ROOT/pdr-cli/target/pdr}"
 BLAISE="${BLAISE:-$BLAISE_ROOT/compiler/target/blaise}"
 STDLIB_UNITS="$BLAISE_ROOT/stdlib/src/main/pascal"
 
+# Another platform: PDR_TARGET is a Blaise --target, and PDR_RUNNER a command
+# that runs pdr there, called as
+#   $PDR_RUNNER <commands-file> <program> [program args]
+# printing pdr's standard output (scripts/windows-pdr-run.sh for the Windows
+# test VM).  The programs are cross-compiled here.
+PDR_TARGET="${PDR_TARGET:-}"
+PDR_RUNNER="${PDR_RUNNER:-}"
+# Tests to skip, by name and space-separated, where the platform lacks what
+# they need: hardware watchpoints (test_22_watchpoint) for an x64 program
+# under emulation on Windows on Arm, as in the Windows test VM.
+PDR_SKIP_TESTS="${PDR_SKIP_TESTS:-}"
+SKIPPED=0
+TARGET_ARGS=()
+EXE_SUFFIX=""
+if [ -n "$PDR_TARGET" ]; then
+    TARGET_ARGS=(--target "$PDR_TARGET")
+    [[ "$PDR_TARGET" == windows-* ]] && EXE_SUFFIX=".exe"
+    if [ -z "$PDR_RUNNER" ]; then
+        echo -e "${RED}ERROR: PDR_TARGET needs PDR_RUNNER, the command that runs pdr there${NC}"
+        exit 1
+    fi
+fi
+
 echo "=== PDR Blaise Integration Test Runner (Launch Mode) ==="
 echo
 
-if [ ! -f "$PDR_BIN" ]; then
+if [ -z "$PDR_RUNNER" ] && [ ! -f "$PDR_BIN" ]; then
     echo -e "${RED}ERROR: PDR binary not found: $PDR_BIN${NC}"
     exit 1
 fi
@@ -74,13 +97,19 @@ run_test() {
 
     echo -e "${YELLOW}Running: $test_base${NC}"
 
+    if [[ " $PDR_SKIP_TESTS " == *" $test_base "* ]]; then
+        echo -e "${YELLOW}  SKIPPED: listed in PDR_SKIP_TESTS${NC}"
+        SKIPPED=$((SKIPPED + 1))
+        return 0
+    fi
+
     # Compile with Blaise (native backend, OPDF debug info embedded).
     # Blaise links the executable directly — no separate QBE/gcc step.
     echo "  [1/3] Compiling (Blaise)..."
     if ! "$BLAISE" \
             --source "$test_name" \
             --output "$test_base" \
-            --backend native --debug-opdf \
+            --backend native --debug-opdf "${TARGET_ARGS[@]}" \
             --unit-path "$STDLIB_UNITS" \
             > "$test_base.compile.log" 2>&1; then
         echo -e "${RED}  FAILED: Compilation${NC}"
@@ -108,8 +137,13 @@ run_test() {
         if [ -f "$test_base.args" ]; then
             read -r -a prog_args < "$test_base.args"
         fi
-        "$PDR_BIN" --source "$test_base.commands" "$test_base" "${prog_args[@]}" 2>/dev/null \
-            | filter_output > "$test_base.actual"
+        if [ -n "$PDR_RUNNER" ]; then
+            "$PDR_RUNNER" "$test_base.commands" "$test_base$EXE_SUFFIX" "${prog_args[@]}" 2>/dev/null \
+                | filter_output > "$test_base.actual"
+        else
+            "$PDR_BIN" --source "$test_base.commands" "$test_base" "${prog_args[@]}" 2>/dev/null \
+                | filter_output > "$test_base.actual"
+        fi
         local pdr_status=${PIPESTATUS[0]}
         if [ "$pdr_status" -ne 0 ]; then
             echo -e "${RED}  ✗ FAILED: pdr exited with status $pdr_status${NC}"
@@ -156,6 +190,7 @@ fi
 echo "==================================="
 echo -e "Passed: ${GREEN}$PASSED${NC}"
 echo -e "Failed: ${RED}$FAILED${NC}"
+[ $SKIPPED -gt 0 ] && echo -e "Skipped: ${YELLOW}$SKIPPED${NC}"
 echo "==================================="
 
 [ $FAILED -eq 0 ] && exit 0 || exit 1
