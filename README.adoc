@@ -8,8 +8,8 @@
 
 A debug information format designed for Object Pascal, and PDR (Pascal Debug Reference), the debugger that reads it.  The https://github.com/graemeg/blaise[Blaise] compiler and an OPDF-capable Free Pascal Compiler (FPC) both produce it.
 
-image:https://img.shields.io/badge/version-0.5.0-blue.svg[Version]
-image:https://img.shields.io/badge/builds%20with-FPC%203.2.2+-blue.svg[FPC Version]
+image:https://img.shields.io/badge/version-0.6.0-blue.svg[Version]
+image:https://img.shields.io/badge/builds%20with-Blaise%200.17+-blue.svg[Blaise Version]
 image:https://img.shields.io/badge/license-BSD--3--Clause-green.svg[License]
 
 toc::[]
@@ -38,6 +38,10 @@ OPDF data is embedded in the executable, with all addresses resolved at link tim
 
 Blaise emits OPDF with `--debug-opdf`; an OPDF-capable FPC emits it with `-gO`.  Readers check the format version, which is currently 2.
 
+== Downloads
+
+Each https://github.com/graemeg/opdebugger/releases[release] publishes `pdr` and `pdr-dap` for macOS arm64, Linux x86_64 and FreeBSD x86_64 (`.tar.gz`), and `pdr.exe` and `pdr-dap.exe` for Windows x86_64 (`.zip`).  Blaise's own release archives ship them beside the compiler.
+
 == Project Structure
 
 This is a multi-module project built with https://github.com/graemeg/pasbuild[PasBuild]:
@@ -51,7 +55,9 @@ This is a multi-module project built with https://github.com/graemeg/pasbuild[Pa
 
 == Building
 
-Requires https://github.com/graemeg/pasbuild[PasBuild] and FPC 3.2.2 or later.  PDR itself is built with a stock FPC; only the FPC-produced test programs need an OPDF-capable compiler.
+Requires https://github.com/graemeg/pasbuild[PasBuild] and the https://github.com/graemeg/blaise[Blaise] compiler, v0.17.0 or a 0.17.0 snapshot or later: PDR is written in Blaise.  Only the FPC-produced test programs in `tests/integration` need an OPDF-capable FPC.
+
+The Linux, FreeBSD and Windows binaries can be cross-compiled from any host with Blaise's `--target` (`linux-x86_64`, `freebsd-x86_64`, `windows-x86_64`), building `pdr-cli/src/main/pascal/pdr_main.pas` and `pdr-dap/src/main/pascal/pdr_dap.pas` with the `opdf-lib`, `pdr-core` and `pdr-adapters` sources on the unit path.  `pdr_main.pas` embeds `pdr-cli/target/version.inc`, which a PasBuild build writes.
 
 [source,bash]
 ----
@@ -122,7 +128,7 @@ It currently supports:
 * Hit-count conditional breakpoints (`break ... if count=N`)
 * Source-level stepping (step over and step into)
 * Call stack display with function names and source locations
-* Variable evaluation for all Object Pascal types: primitives, floats, enums, sets, ShortString, AnsiString, UnicodeString, pointers, static arrays, dynamic arrays, records, classes (with field display), interfaces
+* Variable evaluation for all Object Pascal types: primitives, floats, enums, sets, ShortString, AnsiString, UnicodeString, pointers, static arrays, dynamic arrays, records, classes (with field display), interfaces, and Blaise `[Weak]` references (shown as the instance they name)
 * Compile-time constant evaluation
 * Property evaluation: field-backed (automatic) and method-backed (via call injection)
 * Array slice display: `print arr[2..5]`
@@ -134,7 +140,8 @@ It currently supports:
 * Break on exception raise with class name and message display, for Blaise and FPC programs
 * A stop where a Blaise program ends with a runtime error, reported as `Runtime error <code>: <message>` with its source location
 * Thread-local variables
-* Method call injection for getter property evaluation (x86_64 SysV ABI, register save/restore, INT3 sentinel, red zone handling, managed return types)
+* Method call injection for getter property evaluation (x86_64 System V and AArch64 calling conventions, register save/restore, a breakpoint sentinel, red zone handling, managed return types)
+* `pdr-dap`, a Debug Adapter Protocol server over stdio with launch, breakpoints, stepping, pause, a raised-exceptions filter, threads, call stacks, and Locals and Arguments scopes
 
 Stopping on a Blaise raise or runtime error needs a program built by a Blaise compiler that names those hooks in OPDF: Blaise v0.16.2 or later.
 
@@ -165,7 +172,7 @@ PDR uses Hexagonal Architecture (Ports and Adapters):
 
 * *Core Domain*: Pure debugging logic, platform-agnostic (`pdr_engine.pas`, `pdr_typesys.pas`)
 * *Ports*: Interfaces defined in `pdr_ports.pas` (IProcessController, IDebugInfoReader, IArchAdapter)
-* *Adapters*: Platform-specific implementations (Linux/FreeBSD ptrace, macOS Mach, OPDF reader, architecture adapters)
+* *Adapters*: Platform-specific implementations (Linux/FreeBSD ptrace, macOS Mach, the Windows debug API, OPDF reader, architecture adapters)
 
 This enables:
 
