@@ -2549,8 +2549,17 @@ var
   BackingField: String;
   SingleValue: TVariableValue;
   FoundField: Boolean;
+  Props: TClassPropertyArray;
+  Prop: TDebuggerProperty;
+  FieldOwner: TTypeInfo;
+  Depth: Int;
+  IsWeak: Boolean;
+  PtrSize: Byte;
 begin
   SetLength(Result, 0);
+  IsWeak := False;
+  PtrSize := FDebugInfoReader.GetPointerSize();
+  if PtrSize = 0 then PtrSize := 8;
 
   if FState = dsIdle then
   begin
@@ -2631,6 +2640,7 @@ begin
     values below come through EvaluateExpression, which reads the box. }
   if TypeInfo.Category = tcWeakRef then
   begin
+    IsWeak := True;
     AddLine('[INSPECT] ' + Expr + ': ' + TypeInfo.Name + ' (weak reference)');
     if not FDebugInfoReader.FindType(TypeInfo.PointerTo, TypeInfo) then
     begin
@@ -2744,47 +2754,71 @@ begin
           end;
         end;
 
-        if Length(TypeInfo.ClassInfo^.Properties) > 0 then
+        Props := FTypeSystem.CollectClassProperties(TypeInfo);
+        if Length(Props) > 0 then
         begin
-          AddLine('[INSPECT] properties (' +
-                  IntToStr(Length(TypeInfo.ClassInfo^.Properties)) + '):');
-          for I := 0 to High(TypeInfo.ClassInfo^.Properties) do
+          { The instance, to name the getter a virtual property dispatches
+            to; 0 (the declared getter) when it cannot be read }
+          InstancePtr := 0;
+          if not IsWeak then
           begin
-            if TypeInfo.ClassInfo^.Properties[I].ReadKind = pakField then
+            SingleValue := EvaluateExpression(Expr);
+            if not SingleValue.IsValid or (SingleValue.Address = 0) or
+               not ReadPointerValue(FProcessController, SingleValue.Address,
+                 PtrSize, InstancePtr) then
+              InstancePtr := 0;
+          end;
+
+          AddLine('[INSPECT] properties (' + IntToStr(Length(Props)) + '):');
+          for I := 0 to High(Props) do
+          begin
+            Prop := Props[I].Prop;
+            if Prop.ReadKind = pakField then
             begin
-              { Find backing field name by matching offset }
+              { Find backing field name by matching offset, in the class or
+                an ancestor }
               BackingField := '';
-              for J := 0 to High(TypeInfo.ClassInfo^.Fields) do
-                if TypeInfo.ClassInfo^.Fields[J].Offset = TypeInfo.ClassInfo^.Properties[I].ReadOffset then
-                begin
-                  BackingField := TypeInfo.ClassInfo^.Fields[J].Name;
+              FieldOwner := TypeInfo;
+              Depth := 0;
+              while (BackingField = '') and (FieldOwner.ClassInfo <> nil) and
+                    (Depth < 64) do
+              begin
+                for J := 0 to High(FieldOwner.ClassInfo^.Fields) do
+                  if FieldOwner.ClassInfo^.Fields[J].Offset = Prop.ReadOffset then
+                  begin
+                    BackingField := FieldOwner.ClassInfo^.Fields[J].Name;
+                    Break;
+                  end;
+                Inc(Depth);
+                if (FieldOwner.ClassInfo^.ParentTypeID = 0) or
+                   not FDebugInfoReader.FindType(FieldOwner.ClassInfo^.ParentTypeID,
+                     ParentTypeInfo) then
                   Break;
-                end;
-              FieldValue := EvaluateExpression(
-                Expr + '.' + TypeInfo.ClassInfo^.Properties[I].Name);
+                FieldOwner := ParentTypeInfo;
+              end;
+              FieldValue := EvaluateExpression(Expr + '.' + Prop.Name);
               if BackingField <> '' then
                 BackingField := '     [read ' + BackingField + ']'
               else
                 BackingField := '     [read field]';
               if FieldValue.IsValid then
-                AddLine(TypeInfo.ClassInfo^.Properties[I].Name + ' = ' + FieldValue.Value + BackingField)
+                AddLine(Prop.Name + ' = ' + FieldValue.Value + BackingField)
               else
-                AddLine(TypeInfo.ClassInfo^.Properties[I].Name + ' = <error>' + BackingField);
+                AddLine(Prop.Name + ' = <error>' + BackingField);
             end
-            else if TypeInfo.ClassInfo^.Properties[I].ReadKind = pakMethod then
+            else if Prop.ReadKind = pakMethod then
             begin
               { Show getter name without calling — use "print Obj.Prop" to evaluate }
-              if TypeInfo.ClassInfo^.Properties[I].ReadMethodName <> '' then
-                AddLine(TypeInfo.ClassInfo^.Properties[I].Name +
-                  ' = <getter: ' + TypeInfo.ClassInfo^.Properties[I].ReadMethodName +
-                  '>     [use ''print ' + Expr + '.' +
-                  TypeInfo.ClassInfo^.Properties[I].Name + ''' to evaluate]')
+              if Prop.ReadMethodName <> '' then
+                AddLine(Prop.Name + ' = <getter: ' +
+                  FTypeSystem.GetterDisplayName(Props[I], InstancePtr) +
+                  '>     [use ''print ' + Expr + '.' + Prop.Name + ''' to evaluate]')
               else
-                AddLine(TypeInfo.ClassInfo^.Properties[I].Name + ' = <getter>');
+                AddLine(Prop.Name + ' = <getter>');
             end
             else
             begin
-              AddLine(TypeInfo.ClassInfo^.Properties[I].Name + ' = <write-only>');
+              AddLine(Prop.Name + ' = <write-only>');
             end;
           end;
         end;

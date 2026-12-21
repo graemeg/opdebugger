@@ -144,6 +144,14 @@ type
     function CanHandle(const TypeInfo: TTypeInfo): Boolean;
   end;
 
+  { A property of a class or of one of its ancestors, with the VMT of the
+    class that declares it (needed to dispatch a virtual getter). }
+  TClassProperty = record
+    Prop: TDebuggerProperty;
+    DeclaringVMT: UInt64;
+  end;
+  TClassPropertyArray = array of TClassProperty;
+
   { Type System - manages type evaluators }
   TTypeSystem = class
   private
@@ -208,6 +216,25 @@ type
       segment of the path cannot be resolved. }
     function ResolveFieldAddress(const BaseName, FieldPath: String;
       out FieldInfo: TVariableInfo; out ErrorMsg: String): Boolean;
+
+    { The properties of a class and of its ancestors, ancestors' first.  A
+      property a descendant redeclares keeps its ancestor's position but
+      takes the descendant's declaration. }
+    function CollectClassProperties(const ClassTypeInfo: TTypeInfo): TClassPropertyArray;
+
+    { The routine that reading Prop on the instance at InstancePtr calls.
+      A virtual getter dispatches on the instance's runtime class: the
+      getter's slot is found in the declaring class's VMT, and the same slot
+      of the instance's VMT names the override.  A static getter, or one
+      whose slot cannot be found, is the routine Prop names.  False when
+      that routine is unknown. }
+    function ResolveGetter(const Prop: TDebuggerProperty;
+      DeclaringVMT, InstancePtr: UInt64; out FuncInfo: TFunctionInfo): Boolean;
+
+    { The getter name to show for a method-backed property of the instance
+      at InstancePtr: the dispatched override when there is one. }
+    function GetterDisplayName(const Entry: TClassProperty;
+      InstancePtr: UInt64): String;
 
     property OverrideRBP: UInt64 read FOverrideRBP write FOverrideRBP;
     property OverrideRIP: UInt64 read FOverrideRIP write FOverrideRIP;
@@ -661,6 +688,7 @@ var
   FieldValue: TVariableValue;
   FieldOutput: String;
   Prop: TDebuggerProperty;
+  Props: TClassPropertyArray;
   PtrSize: Byte;
 begin
   Result.Name := TFPCDemangler.Demangle(VarInfo.Name);
@@ -742,10 +770,13 @@ begin
     end;
   end;
 
+  // Properties of the class and its ancestors
+  Props := TypeSystem.CollectClassProperties(TypeInfo);
+
   // Append field-backed properties (readable without calling a method)
-  for I := 0 to High(TypeInfo.ClassInfo^.Properties) do
+  for I := 0 to High(Props) do
   begin
-    Prop := TypeInfo.ClassInfo^.Properties[I];
+    Prop := Props[I].Prop;
     if Prop.ReadKind = pakField then
     begin
       FieldInfo.Name := Prop.Name;
@@ -761,14 +792,15 @@ begin
 
   // List method-backed properties without calling (to avoid side effects).
   // Use "print Obj.PropName" to explicitly evaluate via call injection.
-  for I := 0 to High(TypeInfo.ClassInfo^.Properties) do
+  for I := 0 to High(Props) do
   begin
-    Prop := TypeInfo.ClassInfo^.Properties[I];
+    Prop := Props[I].Prop;
     if Prop.ReadKind = pakMethod then
     begin
       if FieldOutput <> '' then FieldOutput := FieldOutput + ', ';
       if Prop.ReadMethodName <> '' then
-        FieldOutput := FieldOutput + Prop.Name + ': <getter: ' + Prop.ReadMethodName + '>'
+        FieldOutput := FieldOutput + Prop.Name + ': <getter: ' +
+          TypeSystem.GetterDisplayName(Props[I], InstancePtr) + '>'
       else
         FieldOutput := FieldOutput + Prop.Name + ': <getter>';
     end;
@@ -1551,6 +1583,162 @@ begin
   FProcessController.InjectCall(HelperAddr, Ptr, False, Dummy);
 end;
 
+const
+  { Inheritance depth beyond which a parent chain is taken to be corrupt. }
+  MAX_CLASS_DEPTH = 64;
+  { VMT words searched for a virtual getter's slot.  An FPC VMT ends with a
+    nil word, but a Blaise vtable has no terminator, so the search is
+    bounded; the first match is in the declaring class's own table. }
+  MAX_VMT_SCAN = 1024;
+  VMT_SCAN_CHUNK = 64;
+
+{ The method part of a routine name: what follows the last '.' or '_'
+  (TFoo_GetY, TFoo.GetY and GetY all give GetY). }
+function MethodPartOf(const AName: String): String;
+var
+  I: Int;
+  C: String;
+begin
+  Result := AName;
+  for I := Length(AName) - 1 downto 0 do
+  begin
+    C := Copy(AName, I, 1);
+    if (C = '.') or (C = '_') then
+    begin
+      Result := Copy(AName, I + 1, Length(AName));
+      Exit;
+    end;
+  end;
+end;
+
+function TTypeSystem.CollectClassProperties(const ClassTypeInfo: TTypeInfo): TClassPropertyArray;
+var
+  Chain: array of TTypeInfo;
+  Current, Parent: TTypeInfo;
+  Depth, C, I, J, N: Int;
+  Prop: TDebuggerProperty;
+  Found: Boolean;
+begin
+  SetLength(Result, 0);
+  SetLength(Chain, 0);
+
+  { Gather the class and its ancestors, leaf first }
+  Current := ClassTypeInfo;
+  Depth := 0;
+  while (Current.Category = tcClass) and (Current.ClassInfo <> nil) and
+        (Depth < MAX_CLASS_DEPTH) do
+  begin
+    SetLength(Chain, Length(Chain) + 1);
+    Chain[High(Chain)] := Current;
+    Inc(Depth);
+    if (Current.ClassInfo^.ParentTypeID = 0) or
+       not FDebugInfoReader.FindType(Current.ClassInfo^.ParentTypeID, Parent) then
+      Break;
+    Current := Parent;
+  end;
+
+  { Root first, so ancestors' properties come first; a redeclaration
+    replaces its ancestor's entry in place }
+  for C := High(Chain) downto 0 do
+  begin
+    for I := 0 to High(Chain[C].ClassInfo^.Properties) do
+    begin
+      Prop := Chain[C].ClassInfo^.Properties[I];
+      Found := False;
+      for J := 0 to High(Result) do
+        if CompareText(Result[J].Prop.Name, Prop.Name) = 0 then
+        begin
+          Result[J].Prop := Prop;
+          Result[J].DeclaringVMT := Chain[C].ClassInfo^.VMTAddress;
+          Found := True;
+          Break;
+        end;
+      if not Found then
+      begin
+        N := Length(Result);
+        SetLength(Result, N + 1);
+        Result[N].Prop := Prop;
+        Result[N].DeclaringVMT := Chain[C].ClassInfo^.VMTAddress;
+      end;
+    end;
+  end;
+end;
+
+function TTypeSystem.ResolveGetter(const Prop: TDebuggerProperty;
+  DeclaringVMT, InstancePtr: UInt64; out FuncInfo: TFunctionInfo): Boolean;
+var
+  PtrSize: Byte;
+  InstanceVMT, SlotValue, Target: UInt64;
+  Buf: array[0..VMT_SCAN_CHUNK * 8 - 1] of Byte;
+  Base, K, Slot: Int;
+  Dispatched: TFunctionInfo;
+begin
+  Result := (Prop.ReadMethodName <> '') and
+    FDebugInfoReader.FindFunctionByName(Prop.ReadMethodName, FuncInfo);
+  if not Result then
+    Exit;
+  if (DeclaringVMT = 0) or (InstancePtr = 0) then
+    Exit;
+
+  PtrSize := FDebugInfoReader.GetPointerSize();
+  if PtrSize = 0 then PtrSize := 8;
+
+  { The instance's VMT pointer is its first word }
+  if not ReadPointerValue(FProcessController, InstancePtr, PtrSize, InstanceVMT) or
+     (InstanceVMT = 0) or (InstanceVMT = DeclaringVMT) then
+    Exit;
+
+  { Find the getter's slot in the declaring class's VMT }
+  Slot := -1;
+  Base := 0;
+  while (Slot < 0) and (Base < MAX_VMT_SCAN) do
+  begin
+    if not FProcessController.ReadMemory(DeclaringVMT + UInt64(Base) * PtrSize,
+         VMT_SCAN_CHUNK * PtrSize, @Buf) then
+      Break;
+    for K := 0 to VMT_SCAN_CHUNK - 1 do
+    begin
+      if PtrSize = 8 then
+        SlotValue := PUInt64(@Buf[K * 8])^
+      else
+        SlotValue := PUInt32(@Buf[K * 4])^;
+      if SlotValue = FuncInfo.LowPC then
+      begin
+        Slot := Base + K;
+        Break;
+      end;
+    end;
+    Base := Base + VMT_SCAN_CHUNK;
+  end;
+  if Slot < 0 then
+    Exit;
+
+  { The same slot of the instance's VMT names the routine it dispatches to.
+    Accept it only when it is the entry of a known routine with the same
+    method name; otherwise the match was not a VMT slot, so keep the static
+    getter. }
+  if not ReadPointerValue(FProcessController, InstanceVMT + UInt64(Slot) * PtrSize,
+       PtrSize, Target) or (Target = FuncInfo.LowPC) then
+    Exit;
+  if FDebugInfoReader.FindFunctionByAddress(Target, Dispatched) and
+     (Dispatched.LowPC = Target) and
+     (CompareText(MethodPartOf(Dispatched.Name), MethodPartOf(FuncInfo.Name)) = 0) then
+    FuncInfo := Dispatched;
+end;
+
+function TTypeSystem.GetterDisplayName(const Entry: TClassProperty;
+  InstancePtr: UInt64): String;
+var
+  StaticInfo, FuncInfo: TFunctionInfo;
+begin
+  Result := Entry.Prop.ReadMethodName;
+  if (Result <> '') and
+     FDebugInfoReader.FindFunctionByName(Result, StaticInfo) and
+     ResolveGetter(Entry.Prop, Entry.DeclaringVMT, InstancePtr, FuncInfo) and
+     (FuncInfo.LowPC <> StaticInfo.LowPC) then
+    Result := FuncInfo.Name;
+end;
+
 function TTypeSystem.ResolveClassProperty(const ClassTypeInfo: TTypeInfo;
   InstancePtr: UInt64; const PropName: String): TVariableValue;
 var
@@ -1593,8 +1781,8 @@ begin
           pakMethod:
             begin
               { Try call injection }
-              if (Prop.ReadMethodName <> '') and
-                 FDebugInfoReader.FindFunctionByName(Prop.ReadMethodName, FuncInfo) then
+              if ResolveGetter(Prop, CurrentTypeInfo.ClassInfo^.VMTAddress,
+                   InstancePtr, FuncInfo) then
               begin
                 { Two distinct managed-return ABIs, chosen by category:
 

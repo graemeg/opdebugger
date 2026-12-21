@@ -59,3 +59,11 @@ SCOPES_SOURCE="$PROJECT_ROOT/tests/integration-blaise/test_42_step_into_managed.
     --backend native --debug-opdf "${TARGET_ARGS[@]}" --unit-path "$STDLIB_UNITS" > "$WORK/compile-scopes.log" 2>&1 \
     || { cat "$WORK/compile-scopes.log"; exit 1; }
 python3 -I "$SCRIPT_DIR/dap_scopes_test.py" "$ADAPTER" "$(there "$WORK/test_42_step_into_managed$EXE_SUFFIX")" "$(there "$SCOPES_SOURCE")"
+
+# A virtual property getter dispatches on the runtime class; a descendant
+# lists its inherited properties (GitHub issue #10).
+PROPS_SOURCE="$PROJECT_ROOT/tests/integration-blaise/test_48_virtual_property_getter.pas"
+"$BLAISE" --source "$PROPS_SOURCE" --output "$WORK/test_48_virtual_property_getter" \
+    --backend native --debug-opdf "${TARGET_ARGS[@]}" --unit-path "$STDLIB_UNITS" > "$WORK/compile-props.log" 2>&1 \
+    || { cat "$WORK/compile-props.log"; exit 1; }
+python3 -I "$SCRIPT_DIR/dap_property_test.py" "$ADAPTER" "$(there "$WORK/test_48_virtual_property_getter$EXE_SUFFIX")" "$(there "$PROPS_SOURCE")"

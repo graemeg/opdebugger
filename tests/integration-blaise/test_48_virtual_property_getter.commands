@@ -1,0 +1,17 @@
+run
+break test_48_virtual_property_getter.pas:81
+continue
+print Shape
+print Box
+print Shape.Area
+print Box.Area
+print Cube.Area
+print AsShape.Area
+print Shape.Kind
+print Box.Kind
+print Cube.Kind
+print AsShape.Kind
+print Box.Width
+print Box.Caption
+inspect Cube
+quit

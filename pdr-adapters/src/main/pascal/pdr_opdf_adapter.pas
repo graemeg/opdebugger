@@ -2101,6 +2101,7 @@ var
   PVar: PVariableInfo;
   Delta: UInt64;
   HK: TRuntimeHelperKind;
+  PType: PTypeInfo;
 begin
   if ASlide = FSlide then
     Exit;
@@ -2151,6 +2152,15 @@ begin
   for HK := Low(TRuntimeHelperKind) to High(TRuntimeHelperKind) do
     if FRuntimeHelperSet[HK] then
       FRuntimeHelperAddr[HK] := FRuntimeHelperAddr[HK] + Delta;
+
+  { Adjust class VMT addresses (virtual getter dispatch reads them) }
+  for I := 0 to FTypes.Count - 1 do
+  begin
+    PType := FTypes.GetItem(I);
+    if (PType <> nil) and (PType^.Category = tcClass) and
+       (PType^.ClassInfo <> nil) and (PType^.ClassInfo^.VMTAddress <> 0) then
+      PType^.ClassInfo^.VMTAddress := PType^.ClassInfo^.VMTAddress + Delta;
+  end;
 end;
 
 function TOPDFReaderAdapter.FindUnwindEntry(Address: UInt64;
