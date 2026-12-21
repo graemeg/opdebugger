@@ -438,9 +438,6 @@ variable record (see <<location-expressions>>), because an open array is a
 cannot be read from `data − 4` the way a dynamic array's can.
 ====
 
-[source,pascal]
-----
-
 .Static array runtime layout
 The variable stores elements inline, packed contiguously from `LowerBound` to `UpperBound`.
 
