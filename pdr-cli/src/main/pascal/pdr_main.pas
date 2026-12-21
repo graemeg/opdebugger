@@ -17,6 +17,8 @@ uses
 const
   PDR_VERSION = {$EMBEDSTR '../../../target/version.inc'};
   PDR_BUILD_DATE = {$EMBEDSTR '../../../target/build-date.inc'};
+  PDR_TITLE = 'PDR (Pascal Debug Reference) ';
+  PDR_COPYRIGHT = 'Copyright (c) 2025-2026 Graeme Geldenhuys';
 
 type
   { CLI Debugger - Simple REPL interface }
@@ -1095,8 +1097,8 @@ begin
 
   if not (FQuiet or FNonInteractive) then
   begin
-    WriteLn('PDR (Pascal Debug Reference) ', PDR_VERSION);
-    WriteLn('Copyright (c) 2025-2026 Graeme Geldenhuys');
+    WriteLn(PDR_TITLE, PDR_VERSION);
+    WriteLn(PDR_COPYRIGHT);
     WriteLn();
   end;
 
@@ -1226,9 +1228,9 @@ begin
 
     if ParamStr(I) = '--version' then
     begin
-      WriteLn('PDR (Pascal Debug Reference) ', PDR_VERSION);
+      WriteLn(PDR_TITLE, PDR_VERSION);
       WriteLn('Built: ', PDR_BUILD_DATE);
-      WriteLn('Copyright (c) 2025-2026 Graeme Geldenhuys');
+      WriteLn(PDR_COPYRIGHT);
       Halt(0);
     end;
 
@@ -1291,6 +1293,9 @@ begin
   { I now points at the binary path (or past ParamCount if no binary given) }
   if I > ParamCount() then
   begin
+    WriteLn(PDR_TITLE, PDR_VERSION);
+    WriteLn(PDR_COPYRIGHT);
+    WriteLn();
     WriteLn('Usage: pdr [options] <binary> [<argument> ...]');
     WriteLn();
     WriteLn('Debug an Object Pascal program using OPDF debug information.');
