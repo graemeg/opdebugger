@@ -22,6 +22,9 @@ uses
   SysUtils, StrUtils, Generics.Collections, pdr_posix, pdr_ports;
 
 type
+  { FreeBSD thread (LWP) ids }
+  TLwpIdArray = array of Int32;
+
   TBreakpointInfo = record
     Address: UInt64;
     OriginalData: Byte;   // Original first instruction byte (replaced by INT3)
@@ -48,6 +51,9 @@ type
     FRedirectChildIO: Boolean;     // Redirect child stdin/stdout/stderr to /dev/null
 
     function IsStopSignal(Sig: Int): Boolean;
+    function SuspendOtherThreads(): TLwpIdArray;
+    procedure ResumeThreads(const AThreads: TLwpIdArray);
+    function StepStoppedThread(ASignal: Int32; out Status: Int32): Boolean;
     function SignalName(Sig: Int): String;
     function FindBreakpoint(Address: UInt64): Int;
     function HandleBreakpointHit: Boolean;
@@ -118,6 +124,11 @@ const
   PT_ATTACH     = 10;
   PT_DETACH     = 11;
   PT_IO         = 12;
+  PT_LWPINFO    = 13;
+  PT_GETNUMLWPS = 14;
+  PT_GETLWPLIST = 15;
+  PT_SUSPEND    = 18;
+  PT_RESUME     = 19;
   PT_GETREGS    = 33;
   PT_SETREGS    = 34;
   PT_GETDBREGS  = 37;
@@ -322,6 +333,82 @@ begin
   else
     Result := 'SIG' + IntToStr(Sig);
   end;
+end;
+
+{ Threads.  A ptrace request made with the pid acts on the thread that
+  reported the stop, but PT_STEP and PT_CONTINUE resume every thread of
+  the process.  While one thread steps over a breakpoint, its INT3 is out
+  of the code, so another thread running then passed it unseen; and a trap
+  another thread had pending was taken for the step's end and lost.  A
+  single step, and an injected call, therefore run the stopped thread
+  alone: the others are suspended (PT_SUSPEND) and resumed afterwards, and
+  a suspended thread reports nothing until it runs again. }
+
+{ Suspends every thread but the one that reported the stop; returns them. }
+function TFreeBSDPtraceAdapter.SuspendOtherThreads(): TLwpIdArray;
+var
+  Current: Int32;
+  N, Got, I, Count: Int;
+  All: TLwpIdArray;
+begin
+  SetLength(Result, 0);
+  Current := 0;
+  { the first member of struct ptrace_lwpinfo is pl_lwpid }
+  if ptrace(PT_LWPINFO, FPID, @Current, SizeOf(Int32)) = -1 then
+    Exit;
+  N := ptrace(PT_GETNUMLWPS, FPID, nil, 0);
+  if N <= 1 then
+    Exit;
+  SetLength(All, N);
+  Got := ptrace(PT_GETLWPLIST, FPID, @All[0], Int32(N));
+  if Got <= 0 then
+    Exit;
+  SetLength(Result, Got);
+  Count := 0;
+  for I := 0 to Got - 1 do
+    if (All[I] <> Current) and (ptrace(PT_SUSPEND, All[I], nil, 0) <> -1) then
+    begin
+      Result[Count] := All[I];
+      Inc(Count);
+    end;
+  SetLength(Result, Count);
+end;
+
+{ Lets threads that SuspendOtherThreads held run again on the next resume.
+  A thread may have exited meanwhile; its PT_RESUME fails harmlessly. }
+procedure TFreeBSDPtraceAdapter.ResumeThreads(const AThreads: TLwpIdArray);
+var
+  I: Int;
+begin
+  for I := 0 to High(AThreads) do
+    ptrace(PT_RESUME, AThreads[I], nil, 0);
+end;
+
+{ Single-steps the stopped thread with the others held, delivering ASignal,
+  and waits for the result.  False if ptrace or wait fails. }
+function TFreeBSDPtraceAdapter.StepStoppedThread(ASignal: Int32;
+  out Status: Int32): Boolean;
+var
+  Held: TLwpIdArray;
+  WaitResult: TPid;
+begin
+  Result := False;
+  Status := 0;
+  Held := SuspendOtherThreads();
+  { FreeBSD PT_STEP: addr=1 means resume at current PC, data=signal }
+  if ptrace(PT_STEP, FPID, Pointer(1), ASignal) = -1 then
+  begin
+    ResumeThreads(Held);
+    Exit;
+  end;
+  gWaitingPID := FPID;
+  WaitResult := FpWaitPid(FPID, @Status, 0);
+  gWaitingPID := -1;
+  if WaitResult = -1 then
+    Exit;
+  if WIFSTOPPED(Status) then
+    ResumeThreads(Held);
+  Result := True;
 end;
 
 function TFreeBSDPtraceAdapter.Launch(const BinaryPath: String): Boolean;
@@ -708,7 +795,6 @@ function TFreeBSDPtraceAdapter.Step: Boolean;
 var
   Regs: TRegisters;
   Status: Int32;
-  WaitResult: TPid;
   Sig: Int;
   DataSignal: Int32;
   HaveStatus: Boolean;
@@ -731,24 +817,13 @@ begin
   begin
     if not HaveStatus then
     begin
-      { FreeBSD PT_STEP: addr=1 means resume at current PC, data=signal }
-      if ptrace(PT_STEP, FPID, Pointer(1), DataSignal) = -1 then
+      gUserInterrupted := False;
+      if not StepStoppedThread(DataSignal, Status) then
       begin
         WriteLn(StdErr, '[ERROR] Failed to single step: ', SysErrorMessage(LibcErrno()));
         Exit;
       end;
-
       DataSignal := 0;
-
-      gWaitingPID := FPID;
-      gUserInterrupted := False;
-      WaitResult := FpWaitPid(FPID, @Status, 0);
-      gWaitingPID := -1;
-      if WaitResult = -1 then
-      begin
-        WriteLn(StdErr, '[ERROR] Failed to wait for step: ', SysErrorMessage(FpGetErrno()));
-        Exit;
-      end;
     end;
     HaveStatus := False;
 
@@ -1161,14 +1236,9 @@ begin
     WriteLn(StdErr, '[ERROR] Failed to restore original instruction');
     Exit;
   end;
-  if ptrace(PT_STEP, FPID, Pointer(1), 0) = -1 then
+  if not StepStoppedThread(0, Status) then
   begin
     WriteLn(StdErr, '[ERROR] Failed to single-step over breakpoint');
-    Exit;
-  end;
-  if FpWaitPid(FPID, @Status, 0) = -1 then
-  begin
-    WriteLn(StdErr, '[ERROR] Failed to wait for single-step');
     Exit;
   end;
   Stepped := True;
@@ -1525,6 +1595,7 @@ var
   Iterations: Int;
   StoppedAddr: UInt64;
   BpIdx: Int;
+  Held: TLwpIdArray;
 begin
   Result := False;
   RetValue := 0;
@@ -1598,6 +1669,9 @@ begin
             ' Self=$', IntToHex(SelfPtr, 16),
             ' RSP=$', IntToHex(NewRSP, 16));
 
+  { The call runs on the stopped thread alone: another thread would run the
+    program on while it ran, and could stop in place of the sentinel }
+  Held := SuspendOtherThreads();
   Iterations := 0;
   repeat
     if ptrace(PT_CONTINUE, FPID, Pointer(1), 0) = -1 then
@@ -1645,6 +1719,7 @@ begin
       RetRegs.PC := StoppedAddr;
       SetRegisters(RetRegs);
       WriteCodeByte(StoppedAddr, FBreakpoints[BpIdx].OriginalData);
+      { the other threads are held for the whole call already }
       ptrace(PT_STEP, FPID, Pointer(1), 0);
       FpWaitPid(FPID, @Status, 0);
       WriteDebugRegister(6, 0);
@@ -1663,6 +1738,7 @@ begin
   if Iterations >= MAX_ITERATIONS then
     WriteLn(StdErr, '[ERROR] InjectCall: timeout - iteration limit reached');
 
+  ResumeThreads(Held);
   WriteCodeByte(SentinelAddr, OrigByte);
   SetRegisters(SavedRegs);
 
