@@ -1,0 +1,17 @@
+run
+break test_49_index_then_field.pas:57
+continue
+print Recs[0]
+print Recs[0].a
+print Recs[0].b
+print Recs[1].a
+print Recs[Idx].b
+print Holder.Nums[1]
+print Holder.Items[1].a
+print Holder.Items[1].b
+print Grid[1][1]
+print Grid[0][2]
+print Nodes[1].Value
+print Nodes[1].Tag.b
+print Recs[0..1]
+quit

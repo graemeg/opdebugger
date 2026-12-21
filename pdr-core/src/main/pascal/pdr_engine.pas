@@ -2387,10 +2387,16 @@ begin
         Exit;
       end;
 
-      Evaluator := TExprEvaluator.Create(FTypeSystem, FDebugInfoReader,
-        @EvaluateArraySlice);
+      Evaluator := TExprEvaluator.Create(FTypeSystem, FDebugInfoReader);
       try
         try
+          if (AST.Kind = enkDot) or (AST.Kind = enkIndex) then
+          begin
+            { A variable reference shows as its type formats it }
+            Result := Evaluator.EvaluateReference(AST);
+            Result.Name := Expr;
+            Exit;
+          end;
           ExprVal := Evaluator.Evaluate(AST);
           Result.Name := Expr;
           Result.Value := Evaluator.FormatValue(ExprVal);
@@ -2892,204 +2898,70 @@ end;
 function TDebuggerEngine.EvaluateArraySlice(const VarName: String;
                                              LowIndex, HighIndex: Int64): TVariableValueArray;
 var
-  RIP: UInt64;
-  VarInfo: TVariableInfo;
-  TypeInfo: TTypeInfo;
-  ElemTypeInfo: TTypeInfo;
-  ElemSize: UInt32;
+  ArrLoc, ElemLoc: TVariableInfo;
+  Rest, Part: String;
+  ElemBase: UInt64;
   LowerBound, UpperBound: Int64;
-  BaseAddr: UInt64;
-  RBP: UInt64;
   I: Int64;
-  ElemInfo: TVariableInfo;
+  DotPos: Int;
+  IsNil: Boolean;
+  ErrorMsg: String;
   ElemValue: TVariableValue;
-  DynPtr: UInt64;
-  LenBuf: array[0..7] of Byte;
 begin
   SetLength(Result, 0);
   if FState = dsIdle then Exit;
 
-  if FTypeSystem.OverrideRIP <> 0 then
-    RIP := FTypeSystem.OverrideRIP
+  { The array may be a field: Holder.Items[0..2] }
+  DotPos := Pos('.', VarName);
+  if DotPos < 0 then
+  begin
+    Part := VarName;
+    Rest := '';
+  end
   else
   begin
-    RIP := FProcessController.GetLastBreakpointAddress();
-    if RIP = 0 then RIP := FProcessController.GetCurrentAddress();
+    Part := Copy(VarName, 0, DotPos);
+    Rest := Copy(VarName, DotPos + 1, Length(VarName));
   end;
-
-  if not FDebugInfoReader.FindVariableWithScope(VarName, RIP, VarInfo) then
+  if not FTypeSystem.LocateVariable(Part, ArrLoc) then
   begin
     WriteLn(StdErr, '[ERROR] Variable not found: ', VarName);
     Exit;
   end;
-
-  if not FDebugInfoReader.FindType(VarInfo.TypeID, TypeInfo) then
+  while Rest <> '' do
   begin
-    WriteLn(StdErr, '[ERROR] Type not found for: ', VarName);
-    Exit;
-  end;
-
-  if TypeInfo.Category <> tcArray then
-  begin
-    WriteLn(StdErr, '[ERROR] Variable is not an array: ', VarName);
-    Exit;
-  end;
-
-  if not FDebugInfoReader.FindType(TypeInfo.ElementTypeID, ElemTypeInfo) then
-  begin
-    WriteLn(StdErr, '[ERROR] Element type not found');
-    Exit;
-  end;
-
-  { A nested static-array element reports Size=0; compute its true storage
-    size (bounds × element) so multi-dimensional subscripts stride correctly. }
-  ElemSize := FTypeSystem.TypeStorageSize(ElemTypeInfo);
-  if ElemSize = 0 then ElemSize := 1;
-
-  LowerBound := 0;
-  UpperBound := -1;
-  if not TypeInfo.IsDynamic then
-  begin
-    { Static array: bounds come from the debug info. }
-    if Length(TypeInfo.Bounds) = 0 then
+    DotPos := Pos('.', Rest);
+    if DotPos < 0 then
     begin
-      WriteLn(StdErr, '[ERROR] Array has no bounds info');
-      Exit;
-    end;
-    LowerBound := TypeInfo.Bounds[0].LowerBound;
-    UpperBound := TypeInfo.Bounds[0].UpperBound;
-  end;
-
-  { Compute actual base address }
-  if VarInfo.LocationExpr = 1 then
-  begin
-    if FTypeSystem.OverrideRBP <> 0 then
-      RBP := FTypeSystem.OverrideRBP
-    else
-    begin
-      RBP := FProcessController.GetLastBreakpointRBP();
-      if RBP = 0 then RBP := FProcessController.GetFrameBasePointer();
-    end;
-    BaseAddr := RBP + VarInfo.LocationData;
-  end
-  else if VarInfo.LocationExpr = 3 then
-  begin
-    { RBP-relative indirect: the slot holds the value's address. }
-    if FTypeSystem.OverrideRBP <> 0 then
-      RBP := FTypeSystem.OverrideRBP
-    else
-    begin
-      RBP := FProcessController.GetLastBreakpointRBP();
-      if RBP = 0 then RBP := FProcessController.GetFrameBasePointer();
-    end;
-    if not ReadPointerValue(FProcessController,
-         RBP + UInt64(Int64(VarInfo.LocationData)),
-         FDebugInfoReader.GetPointerSize(), BaseAddr) then
-      BaseAddr := 0;
-  end
-  else if VarInfo.LocationExpr = 4 then
-  begin
-    RBP := FProcessController.GetTLSBase();
-    if RBP <> 0 then
-      BaseAddr := RBP + UInt64(Int64(VarInfo.LocationData))
-    else
-      BaseAddr := 0;
-  end
-  else if VarInfo.LocationExpr = 5 then
-  begin
-    { Open-array parameter: the data slot holds the data pointer (no heap
-      header); the element count is High+1, read from the companion
-      '_high' slot at RBP + CompanionData. }
-    if FTypeSystem.OverrideRBP <> 0 then
-      RBP := FTypeSystem.OverrideRBP
-    else
-    begin
-      RBP := FProcessController.GetLastBreakpointRBP();
-      if RBP = 0 then RBP := FProcessController.GetFrameBasePointer();
-    end;
-    BaseAddr := RBP + VarInfo.LocationData;
-  end
-  else
-    BaseAddr := VarInfo.Address;
-
-  if VarInfo.LocationExpr = 5 then
-  begin
-    { Open array: BaseAddr is the data-pointer slot; dereference it for the
-      element base.  The length lives in the companion _high slot (High
-      index), NOT in a heap header — so do not subtract from the data ptr. }
-    if not ReadPointerValue(FProcessController, BaseAddr,
-         FDebugInfoReader.GetPointerSize(), DynPtr) then
-      DynPtr := 0;
-    if DynPtr = 0 then
-    begin
-      WriteLn(StdErr, '[INFO] Array is nil');
-      Exit;
-    end;
-    FillByte(LenBuf, SizeOf(LenBuf), 0);
-    if not FProcessController.ReadMemory(
-         RBP + UInt64(Int64(VarInfo.CompanionData)),
-         FDebugInfoReader.GetPointerSize(), @LenBuf) then
-    begin
-      WriteLn(StdErr, '[ERROR] Failed to read open-array length');
-      Exit;
-    end;
-    if FDebugInfoReader.GetPointerSize() = 4 then
-      UpperBound := PInt32(@LenBuf)^
-    else
-      UpperBound := PInt64(@LenBuf)^;
-    LowerBound := 0;
-    BaseAddr := DynPtr;
-  end
-  else if TypeInfo.IsDynamic then
-  begin
-    { Dynamic array: BaseAddr is the slot holding the data pointer.
-      Dereference it, then take the element count from the Int32 at
-      data - 4 (the [refcount][length] header before element 0). }
-    if not ReadPointerValue(FProcessController, BaseAddr,
-         FDebugInfoReader.GetPointerSize(), DynPtr) then
-      DynPtr := 0;
-    if DynPtr = 0 then
-    begin
-      WriteLn(StdErr, '[INFO] Array is nil');
-      Exit;
-    end;
-    FillByte(LenBuf, SizeOf(LenBuf), 0);
-    if FDebugInfoReader.DynArrayLen64() then
-    begin
-      { Int64 length at data - 8 (OPDF_FLAG_LEN64). }
-      if not FProcessController.ReadMemory(DynPtr - 8, 8, @LenBuf) then
-      begin
-        WriteLn(StdErr, '[ERROR] Failed to read dynamic array length');
-        Exit;
-      end;
-      UpperBound := PInt64(@LenBuf)^ - 1;
-    end
-    else if FDebugInfoReader.DynArrayLen32() then
-    begin
-      { [refcount: Int32][length: Int32] header — length at data - 4. }
-      if not FProcessController.ReadMemory(DynPtr - 4, 4, @LenBuf) then
-      begin
-        WriteLn(StdErr, '[ERROR] Failed to read dynamic array length');
-        Exit;
-      end;
-      UpperBound := PInt32(@LenBuf)^ - 1;
+      Part := Rest;
+      Rest := '';
     end
     else
     begin
-      { FPC convention — high index as SizeInt at data - PointerSize. }
-      if not FProcessController.ReadMemory(
-           DynPtr - FDebugInfoReader.GetPointerSize(),
-           FDebugInfoReader.GetPointerSize(), @LenBuf) then
-      begin
-        WriteLn(StdErr, '[ERROR] Failed to read dynamic array length');
-        Exit;
-      end;
-      if FDebugInfoReader.GetPointerSize() = 4 then
-        UpperBound := PInt32(@LenBuf)^
+      Part := Copy(Rest, 0, DotPos);
+      Rest := Copy(Rest, DotPos + 1, Length(Rest));
+    end;
+    if not FTypeSystem.LocateMember(ArrLoc, Part, ElemLoc, IsNil, ErrorMsg) then
+    begin
+      if IsNil then
+        WriteLn(StdErr, '[ERROR] nil reference in ', VarName)
       else
-        UpperBound := PInt64(@LenBuf)^;
+        WriteLn(StdErr, '[ERROR] ', ErrorMsg);
+      Exit;
     end;
-    BaseAddr := DynPtr;
+    ArrLoc := ElemLoc;
+  end;
+  ArrLoc.Name := VarName;
+
+  if not FTypeSystem.GetArrayExtent(ArrLoc, ElemBase, LowerBound, UpperBound, ErrorMsg) then
+  begin
+    WriteLn(StdErr, '[ERROR] ', ErrorMsg);
+    Exit;
+  end;
+  if ElemBase = 0 then
+  begin
+    WriteLn(StdErr, '[INFO] Array is nil');
+    Exit;
   end;
 
   { Clamp slice indices to actual bounds with warnings }
@@ -3109,13 +2981,13 @@ begin
   SetLength(Result, HighIndex - LowIndex + 1);
   for I := LowIndex to HighIndex do
   begin
-    ElemInfo.Name    := VarName + '[' + IntToStr(I) + ']';
-    ElemInfo.TypeID  := TypeInfo.ElementTypeID;
-    ElemInfo.Address := BaseAddr + UInt64(I - LowerBound) * ElemSize;
-    ElemInfo.LocationExpr := 0;
-    ElemInfo.LocationData := 0;
-
-    ElemValue      := FTypeSystem.EvaluateVariableInfo(ElemInfo);
+    if FTypeSystem.LocateElement(ArrLoc, I, ElemLoc, ErrorMsg) then
+      ElemValue := FTypeSystem.EvaluateVariableInfo(ElemLoc)
+    else
+    begin
+      ElemValue.Value := ErrorMsg;
+      ElemValue.IsValid := False;
+    end;
     ElemValue.Name := VarName + '[' + IntToStr(I) + ']';
     Result[I - LowIndex] := ElemValue;
   end;

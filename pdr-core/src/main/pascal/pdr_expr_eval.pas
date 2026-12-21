@@ -37,14 +37,10 @@ type
     DisplayName: String;
   end;
 
-  TArraySliceFunc = function(const VarName: String;
-    LowIndex, HighIndex: Int64): TVariableValueArray of object;
-
   TExprEvaluator = class
   private
     FTypeSystem: TTypeSystem;
     FDebugInfoReader: IDebugInfoReader;
-    FArraySliceFunc: TArraySliceFunc;
     function EvalNode(Node: TExprNode): TExprValue;
     function EvalIdent(Node: TExprNode): TExprValue;
     function EvalDot(Node: TExprNode): TExprValue;
@@ -59,10 +55,14 @@ type
     function CoerceToFloat(const V: TExprValue): Float64;
     function CoerceToBool(const V: TExprValue): Boolean;
     function BuildDotPath(Node: TExprNode): String;
+    function LocateNode(Node: TExprNode; out Loc: TVariableInfo): Boolean;
   public
-    constructor Create(ATypeSystem: TTypeSystem; ADebugInfoReader: IDebugInfoReader;
-      AArraySliceFunc: TArraySliceFunc);
+    constructor Create(ATypeSystem: TTypeSystem; ADebugInfoReader: IDebugInfoReader);
     function Evaluate(Node: TExprNode): TExprValue;
+    { The value of a variable reference: an identifier, or a chain of field
+      accesses and array indexes such as Recs[I].Items[0].Name, formatted
+      as its type shows it.  Raises EExprEvalError for any other node. }
+    function EvaluateReference(Node: TExprNode): TVariableValue;
     function FormatValue(const V: TExprValue): String;
   end;
 
@@ -71,12 +71,11 @@ type
 implementation
 
 constructor TExprEvaluator.Create(ATypeSystem: TTypeSystem;
-  ADebugInfoReader: IDebugInfoReader; AArraySliceFunc: TArraySliceFunc);
+  ADebugInfoReader: IDebugInfoReader);
 begin
   inherited Create();
   FTypeSystem := ATypeSystem;
   FDebugInfoReader := ADebugInfoReader;
-  FArraySliceFunc := AArraySliceFunc;
 end;
 
 function TExprEvaluator.Evaluate(Node: TExprNode): TExprValue;
@@ -212,14 +211,104 @@ begin
   end;
 end;
 
+{ The dotted name of a chain of identifiers, such as Obj.Field.Sub; empty
+  when any part of the chain is not an identifier (an index, a call). }
 function TExprEvaluator.BuildDotPath(Node: TExprNode): String;
 begin
+  Result := '';
   if Node.Kind = enkIdent then
     Result := Node.StrValue
   else if Node.Kind = enkDot then
-    Result := BuildDotPath(Node.Left) + '.' + Node.Right.StrValue
+  begin
+    Result := BuildDotPath(Node.Left);
+    if Result <> '' then
+      Result := Result + '.' + Node.Right.StrValue;
+  end;
+end;
+
+{ The absolute location of a variable reference.  False when a class
+  reference along the chain is nil, so the reference has no location. }
+function TExprEvaluator.LocateNode(Node: TExprNode; out Loc: TVariableInfo): Boolean;
+var
+  Base: TVariableInfo;
+  IsNil: Boolean;
+  ErrorMsg: String;
+begin
+  Result := False;
+  Loc := EmptyVariableInfo();
+  case Node.Kind of
+    enkIdent:
+      begin
+        if not FTypeSystem.LocateVariable(Node.StrValue, Loc) then
+          raise EExprEvalError.Create('<error: variable "' + Node.StrValue + '" not found>');
+        Result := True;
+      end;
+    enkDot:
+      begin
+        if not LocateNode(Node.Left, Base) then
+          Exit;
+        if not FTypeSystem.LocateMember(Base, Node.Right.StrValue, Loc,
+             IsNil, ErrorMsg) then
+        begin
+          if IsNil then
+            Exit;
+          raise EExprEvalError.Create(ErrorMsg);
+        end;
+        Result := True;
+      end;
+    enkIndex:
+      begin
+        if not LocateNode(Node.Left, Base) then
+          Exit;
+        if not FTypeSystem.LocateElement(Base, CoerceToInt(EvalNode(Node.Right)),
+             Loc, ErrorMsg) then
+          raise EExprEvalError.Create(ErrorMsg);
+        Result := True;
+      end;
   else
-    Result := '';
+    raise EExprEvalError.Create('<error: expression is not a variable reference>');
+  end;
+end;
+
+function TExprEvaluator.EvaluateReference(Node: TExprNode): TVariableValue;
+var
+  Path: String;
+  Loc: TVariableInfo;
+begin
+  { A chain of identifiers keeps its by-name lookup, which also reads
+    properties, class vars and class consts and a bare field of Self }
+  Path := BuildDotPath(Node);
+  if Path <> '' then
+  begin
+    Result := FTypeSystem.EvaluateVariable(Path);
+    Exit;
+  end;
+
+  if Node.Kind = enkDot then
+  begin
+    if LocateNode(Node.Left, Loc) then
+    begin
+      Result := FTypeSystem.EvaluateMember(Loc, Node.Right.StrValue);
+      Exit;
+    end;
+  end
+  else if Node.Kind = enkIndex then
+  begin
+    if LocateNode(Node, Loc) then
+    begin
+      Result := FTypeSystem.EvaluateVariableInfo(Loc);
+      Exit;
+    end;
+  end
+  else
+    raise EExprEvalError.Create('<error: expression is not a variable reference>');
+
+  { A nil class reference along the chain }
+  Result.Name := '';
+  Result.TypeName := '';
+  Result.Value := 'nil';
+  Result.Address := 0;
+  Result.IsValid := True;
 end;
 
 function TExprEvaluator.EvalNode(Node: TExprNode): TExprValue;
@@ -278,52 +367,18 @@ begin
 end;
 
 function TExprEvaluator.EvalIdent(Node: TExprNode): TExprValue;
-var
-  VV: TVariableValue;
 begin
-  VV := FTypeSystem.EvaluateVariable(Node.StrValue);
-  Result := VarValueToExprValue(VV);
+  Result := VarValueToExprValue(EvaluateReference(Node));
 end;
 
 function TExprEvaluator.EvalDot(Node: TExprNode): TExprValue;
-var
-  Path: String;
-  VV: TVariableValue;
 begin
-  Path := BuildDotPath(Node);
-  if Path <> '' then
-  begin
-    VV := FTypeSystem.EvaluateVariable(Path);
-    Result := VarValueToExprValue(VV);
-  end
-  else
-    raise EExprEvalError.Create('Invalid field access expression');
+  Result := VarValueToExprValue(EvaluateReference(Node));
 end;
 
 function TExprEvaluator.EvalIndex(Node: TExprNode): TExprValue;
-var
-  BasePath: String;
-  IdxVal: TExprValue;
-  Idx: Int64;
-  SliceResult: TVariableValueArray;
 begin
-  BasePath := BuildDotPath(Node.Left);
-  if BasePath = '' then
-    raise EExprEvalError.Create('Array base must be an identifier or field path');
-
-  IdxVal := EvalNode(Node.Right);
-  Idx := CoerceToInt(IdxVal);
-
-  if not Assigned(FArraySliceFunc) then
-    raise EExprEvalError.Create('Array indexing not available');
-
-  SliceResult := FArraySliceFunc(BasePath, Idx, Idx);
-  if (Length(SliceResult) > 0) and SliceResult[0].IsValid then
-    Result := VarValueToExprValue(SliceResult[0])
-  else if (Length(SliceResult) > 0) then
-    raise EExprEvalError.Create(SliceResult[0].Value)
-  else
-    raise EExprEvalError.Create('Array index out of bounds');
+  Result := VarValueToExprValue(EvaluateReference(Node));
 end;
 
 function TExprEvaluator.EvalCall(Node: TExprNode): TExprValue;

@@ -217,6 +217,41 @@ type
     function ResolveFieldAddress(const BaseName, FieldPath: String;
       out FieldInfo: TVariableInfo; out ErrorMsg: String): Boolean;
 
+    { VarInfo at its absolute address in the selected frame.  A frame-,
+      parent-frame-, indirect- or TLS-relative location becomes an absolute
+      one (LocationExpr 0); an open-array parameter keeps LocationExpr 5,
+      with its data slot and CompanionAddr resolved. }
+    function ResolveLocation(const VarInfo: TVariableInfo): TVariableInfo;
+
+    { The variable Name visible at the selected frame, else a global, else a
+      field of Self, at its absolute location.  False when there is none. }
+    function LocateVariable(const Name: String; out Loc: TVariableInfo): Boolean;
+
+    { The field Name of the record or class instance at Base (an absolute
+      location, as LocateVariable gives), looking through a [Weak] slot and
+      up a class's ancestors.  IsNil is set when Base holds a nil reference.
+      False, with ErrorMsg, when there is no such field. }
+    function LocateMember(const Base: TVariableInfo; const Name: String;
+      out Loc: TVariableInfo; out IsNil: Boolean; out ErrorMsg: String): Boolean;
+
+    { The value of the field or property Name of the record or class
+      instance at Base: a property, which has no address, is read as
+      ResolveClassProperty reads it. }
+    function EvaluateMember(const Base: TVariableInfo;
+      const Name: String): TVariableValue;
+
+    { Where the elements of the array at Arr (an absolute location) start,
+      and its index bounds.  A nil dynamic array has ElemBase 0 and no
+      elements (HighBound < LowBound).  False, with ErrorMsg, when Arr is
+      not an array or its length cannot be read. }
+    function GetArrayExtent(const Arr: TVariableInfo; out ElemBase: UInt64;
+      out LowBound, HighBound: Int64; out ErrorMsg: String): Boolean;
+
+    { Element Index of the array at Arr (an absolute location).  False, with
+      ErrorMsg, when Arr is not an array or Index is out of its bounds. }
+    function LocateElement(const Arr: TVariableInfo; Index: Int64;
+      out Loc: TVariableInfo; out ErrorMsg: String): Boolean;
+
     { The properties of a class and of its ancestors, ancestors' first.  A
       property a descendant redeclares keeps its ancestor's position but
       takes the descendant's declaration. }
@@ -2266,6 +2301,386 @@ begin
   end;
 end;
 
+function TTypeSystem.ResolveLocation(const VarInfo: TVariableInfo): TVariableInfo;
+var
+  RBP: UInt64;
+  ParentRBP: UInt64;
+  PtrSize: Byte;
+begin
+  Result := VarInfo;
+  if (VarInfo.LocationExpr = 1) then { RBP-relative (current frame) }
+  begin
+    RBP := GetEffectiveRBP();
+    if RBP <> 0 then
+    begin
+      Result.Address := RBP + VarInfo.LocationData;
+      if gVerbose then
+        WriteLn(StdErr, '[DEBUG] Computed address for ', VarInfo.Name, ': RBP=$',
+                IntToHex(RBP, 16), ' + ', VarInfo.LocationData, ' = $',
+                IntToHex(Result.Address, 16));
+    end;
+  end
+  else if (VarInfo.LocationExpr = 2) then { Parent frame RBP-relative (nested procedure) }
+  begin
+    RBP := GetEffectiveRBP();
+    if RBP <> 0 then
+    begin
+      { Follow the saved RBP chain: the saved RBP at [RBP+0] is the caller's RBP }
+      PtrSize := FDebugInfoReader.GetPointerSize();
+      if ReadPointerValue(FProcessController, RBP, PtrSize, ParentRBP) then
+      begin
+        Result.Address := ParentRBP + VarInfo.LocationData;
+        if gVerbose then
+          WriteLn(StdErr, '[DEBUG] Computed parent frame address for ', VarInfo.Name,
+                  ': ParentRBP=$', IntToHex(ParentRBP, 16), ' + ', VarInfo.LocationData,
+                  ' = $', IntToHex(Result.Address, 16));
+      end;
+    end;
+  end
+  else if (VarInfo.LocationExpr = 3) then { RBP-relative indirect }
+  begin
+    { The frame slot holds the ADDRESS of the value: read the pointer at
+      RBP+offset and use it as the variable's base.  Emitted for var/out
+      parameters, by-reference aggregates and captured outer locals. }
+    RBP := GetEffectiveRBP();
+    if RBP <> 0 then
+    begin
+      PtrSize := FDebugInfoReader.GetPointerSize();
+      if ReadPointerValue(FProcessController,
+           RBP + UInt64(Int64(VarInfo.LocationData)), PtrSize, ParentRBP) then
+      begin
+        Result.Address := ParentRBP;
+        if gVerbose then
+          WriteLn(StdErr, '[DEBUG] Computed indirect address for ', VarInfo.Name,
+                  ': *(RBP+', VarInfo.LocationData, ') = $',
+                  IntToHex(Result.Address, 16));
+      end;
+    end;
+  end
+  else if (VarInfo.LocationExpr = 4) then { TLS-relative (thread-local variable) }
+  begin
+    ParentRBP := FProcessController.GetTLSBase();
+    if ParentRBP <> 0 then
+    begin
+      Result.Address := ParentRBP + UInt64(Int64(VarInfo.LocationData));
+      if gVerbose then
+        WriteLn(StdErr, '[DEBUG] Computed TLS address for ', VarInfo.Name,
+                ': TLSBase=$', IntToHex(ParentRBP, 16), ' + ', VarInfo.LocationData,
+                ' = $', IntToHex(Result.Address, 16));
+    end;
+  end
+  else if (VarInfo.LocationExpr = 5) then { open-array parameter }
+  begin
+    { The data-pointer slot is at RBP+LocationData (resolved like =1).  The
+      element count comes from the companion '_high' slot at RBP+CompanionData,
+      whose absolute address is stashed for TOpenArrayEvaluator. }
+    RBP := GetEffectiveRBP();
+    if RBP <> 0 then
+    begin
+      Result.Address := RBP + VarInfo.LocationData;
+      Result.CompanionAddr := RBP + UInt64(Int64(VarInfo.CompanionData));
+      if gVerbose then
+        WriteLn(StdErr, '[DEBUG] Computed open-array for ', VarInfo.Name,
+                ': data=$', IntToHex(Result.Address, 16),
+                ' high-slot=$', IntToHex(Result.CompanionAddr, 16));
+    end;
+  end;
+
+  if Result.LocationExpr <> 5 then
+  begin
+    Result.LocationExpr := 0;
+    Result.LocationData := 0;
+  end;
+end;
+
+function TTypeSystem.LocateVariable(const Name: String; out Loc: TVariableInfo): Boolean;
+var
+  VarInfo, SelfLoc: TVariableInfo;
+  RIP: UInt64;
+  IsNil: Boolean;
+  ErrorMsg: String;
+begin
+  Result := False;
+  Loc := EmptyVariableInfo();
+  RIP := GetEffectiveRIP();
+  if ((RIP <> 0) and FDebugInfoReader.FindVariableWithScope(Name, RIP, VarInfo)) or
+     FDebugInfoReader.FindVariable(Name, VarInfo) then
+  begin
+    Loc := ResolveLocation(VarInfo);
+    Exit(True);
+  end;
+
+  { Inside a method a bare field name is a field of Self }
+  if (RIP <> 0) and (CompareText(Name, 'Self') <> 0) and
+     LocateVariable('Self', SelfLoc) then
+    Result := LocateMember(SelfLoc, Name, Loc, IsNil, ErrorMsg) and not IsNil;
+end;
+
+function TTypeSystem.LocateMember(const Base: TVariableInfo; const Name: String;
+  out Loc: TVariableInfo; out IsNil: Boolean; out ErrorMsg: String): Boolean;
+var
+  Owner: TVariableInfo;
+  TypeInfo, Parent: TTypeInfo;
+  Fields: TDebuggerFieldArray;
+  InstancePtr: UInt64;
+  I, Depth: Int;
+begin
+  Result := False;
+  IsNil := False;
+  ErrorMsg := '';
+  Loc := EmptyVariableInfo();
+  Owner := Base;
+
+  if not FDebugInfoReader.FindType(Owner.TypeID, TypeInfo) then
+  begin
+    ErrorMsg := '<error: type not found>';
+    Exit;
+  end;
+  if not UnwrapWeak(Owner, TypeInfo, IsNil) then
+  begin
+    ErrorMsg := '<error: failed to read weak reference>';
+    Exit;
+  end;
+  if IsNil then
+    Exit;
+
+  if (TypeInfo.Category = tcClass) and (TypeInfo.ClassInfo <> nil) then
+  begin
+    if not ReadPointerValue(FProcessController, Owner.Address,
+         FDebugInfoReader.GetPointerSize(), InstancePtr) then
+    begin
+      ErrorMsg := '<error: failed to read instance pointer>';
+      Exit;
+    end;
+    if InstancePtr = 0 then
+    begin
+      IsNil := True;
+      Exit;
+    end;
+    { The field may be declared by an ancestor }
+    Depth := 0;
+    while Depth < MAX_CLASS_DEPTH do
+    begin
+      Fields := TypeInfo.ClassInfo^.Fields;
+      for I := 0 to High(Fields) do
+        if CompareText(Fields[I].Name, Name) = 0 then
+        begin
+          Loc.Name := Base.Name + '.' + Fields[I].Name;
+          Loc.TypeID := Fields[I].TypeID;
+          Loc.Address := InstancePtr + Fields[I].Offset;
+          Exit(True);
+        end;
+      if (TypeInfo.ClassInfo^.ParentTypeID = 0) or
+         not FDebugInfoReader.FindType(TypeInfo.ClassInfo^.ParentTypeID, Parent) or
+         (Parent.Category <> tcClass) or (Parent.ClassInfo = nil) then
+        Break;
+      TypeInfo := Parent;
+      Inc(Depth);
+    end;
+    ErrorMsg := '<error: field "' + Name + '" not found>';
+  end
+  else if (TypeInfo.Category = tcRecord) and (TypeInfo.RecordInfo <> nil) then
+  begin
+    Fields := TypeInfo.RecordInfo^.Fields;
+    for I := 0 to High(Fields) do
+      if CompareText(Fields[I].Name, Name) = 0 then
+      begin
+        Loc.Name := Base.Name + '.' + Fields[I].Name;
+        Loc.TypeID := Fields[I].TypeID;
+        Loc.Address := Owner.Address + Fields[I].Offset;
+        Exit(True);
+      end;
+    ErrorMsg := '<error: field "' + Name + '" not found>';
+  end
+  else
+    ErrorMsg := '<error: type does not support field access>';
+end;
+
+function TTypeSystem.EvaluateMember(const Base: TVariableInfo;
+  const Name: String): TVariableValue;
+var
+  Loc, Owner: TVariableInfo;
+  TypeInfo: TTypeInfo;
+  IsNil, WeakNil: Boolean;
+  ErrorMsg: String;
+  InstancePtr: UInt64;
+begin
+  if LocateMember(Base, Name, Loc, IsNil, ErrorMsg) then
+  begin
+    Result := EvaluateVariableInfo(Loc);
+    Exit;
+  end;
+
+  Result.Name := Base.Name + '.' + Name;
+  Result.TypeName := '';
+  Result.Address := 0;
+  if IsNil then
+  begin
+    Result.Value := 'nil';
+    Result.IsValid := True;
+    Exit;
+  end;
+  Result.Value := ErrorMsg;
+  Result.IsValid := False;
+
+  { A class's member with no address may be a property }
+  Owner := Base;
+  if FDebugInfoReader.FindType(Owner.TypeID, TypeInfo) and
+     UnwrapWeak(Owner, TypeInfo, WeakNil) and not WeakNil and
+     (TypeInfo.Category = tcClass) and (TypeInfo.ClassInfo <> nil) and
+     ReadPointerValue(FProcessController, Owner.Address,
+       FDebugInfoReader.GetPointerSize(), InstancePtr) and (InstancePtr <> 0) then
+  begin
+    Result := ResolveClassProperty(TypeInfo, InstancePtr, Name);
+    if Result.IsValid then
+      Result.Name := Base.Name + '.' + Name
+    else
+      Result.Value := '<error: field or property "' + Name + '" not found>';
+  end;
+end;
+
+function TTypeSystem.GetArrayExtent(const Arr: TVariableInfo; out ElemBase: UInt64;
+  out LowBound, HighBound: Int64; out ErrorMsg: String): Boolean;
+var
+  TypeInfo: TTypeInfo;
+  DataPtr: UInt64;
+  PtrSize: Byte;
+  LenBuf: array[0..7] of Byte;
+begin
+  Result := False;
+  ElemBase := 0;
+  LowBound := 0;
+  HighBound := -1;
+  ErrorMsg := '';
+
+  if not FDebugInfoReader.FindType(Arr.TypeID, TypeInfo) then
+  begin
+    ErrorMsg := '<error: type not found>';
+    Exit;
+  end;
+  if TypeInfo.Category <> tcArray then
+  begin
+    ErrorMsg := '<error: ' + Arr.Name + ' is not an array>';
+    Exit;
+  end;
+
+  if not (TypeInfo.IsDynamic or TypeInfo.IsOpenArray) then
+  begin
+    { Static array: the elements are in place; bounds come from the debug info }
+    if Length(TypeInfo.Bounds) = 0 then
+    begin
+      ErrorMsg := '<error: array has no bounds info>';
+      Exit;
+    end;
+    ElemBase := Arr.Address;
+    LowBound := TypeInfo.Bounds[0].LowerBound;
+    HighBound := TypeInfo.Bounds[0].UpperBound;
+    Exit(True);
+  end;
+
+  { Dynamic or open array: the slot holds the data pointer }
+  PtrSize := FDebugInfoReader.GetPointerSize();
+  if PtrSize = 0 then PtrSize := 8;
+  if not ReadPointerValue(FProcessController, Arr.Address, PtrSize, DataPtr) then
+  begin
+    ErrorMsg := '<error: failed to read array pointer>';
+    Exit;
+  end;
+  if DataPtr = 0 then
+    Exit(True);
+
+  FillByte(LenBuf, SizeOf(LenBuf), 0);
+  if TypeInfo.IsOpenArray then
+  begin
+    { No heap header: the high index is in the companion '_high' slot }
+    if (Arr.CompanionAddr = 0) or
+       not FProcessController.ReadMemory(Arr.CompanionAddr, PtrSize, @LenBuf) then
+    begin
+      ErrorMsg := '<error: failed to read open-array length>';
+      Exit;
+    end;
+    if PtrSize = 4 then
+      HighBound := PInt32(@LenBuf)^
+    else
+      HighBound := PInt64(@LenBuf)^;
+  end
+  else if FDebugInfoReader.DynArrayLen64() then
+  begin
+    { Int64 length at data - 8 (OPDF_FLAG_LEN64) }
+    if not FProcessController.ReadMemory(DataPtr - 8, 8, @LenBuf) then
+    begin
+      ErrorMsg := '<error: failed to read array length>';
+      Exit;
+    end;
+    HighBound := PInt64(@LenBuf)^ - 1;
+  end
+  else if FDebugInfoReader.DynArrayLen32() then
+  begin
+    { [refcount: Int32][length: Int32] header: length at data - 4 }
+    if not FProcessController.ReadMemory(DataPtr - 4, 4, @LenBuf) then
+    begin
+      ErrorMsg := '<error: failed to read array length>';
+      Exit;
+    end;
+    HighBound := PInt32(@LenBuf)^ - 1;
+  end
+  else
+  begin
+    { FPC convention: high index as SizeInt at data - PointerSize }
+    if not FProcessController.ReadMemory(DataPtr - PtrSize, PtrSize, @LenBuf) then
+    begin
+      ErrorMsg := '<error: failed to read array length>';
+      Exit;
+    end;
+    if PtrSize = 4 then
+      HighBound := PInt32(@LenBuf)^
+    else
+      HighBound := PInt64(@LenBuf)^;
+  end;
+  ElemBase := DataPtr;
+  Result := True;
+end;
+
+function TTypeSystem.LocateElement(const Arr: TVariableInfo; Index: Int64;
+  out Loc: TVariableInfo; out ErrorMsg: String): Boolean;
+var
+  TypeInfo, ElemTypeInfo: TTypeInfo;
+  ElemBase: UInt64;
+  LowBound, HighBound: Int64;
+  ElemSize: UInt32;
+begin
+  Result := False;
+  Loc := EmptyVariableInfo();
+  if not GetArrayExtent(Arr, ElemBase, LowBound, HighBound, ErrorMsg) then
+    Exit;
+  if (Index < LowBound) or (Index > HighBound) then
+  begin
+    if HighBound < LowBound then
+      ErrorMsg := '<error: index ' + IntToStr(Index) + ' out of bounds: ' +
+        Arr.Name + ' is empty>'
+    else
+      ErrorMsg := '<error: index ' + IntToStr(Index) + ' out of bounds [' +
+        IntToStr(LowBound) + '..' + IntToStr(HighBound) + ']>';
+    Exit;
+  end;
+
+  FDebugInfoReader.FindType(Arr.TypeID, TypeInfo);
+  if not FDebugInfoReader.FindType(TypeInfo.ElementTypeID, ElemTypeInfo) then
+  begin
+    ErrorMsg := '<error: element type not found>';
+    Exit;
+  end;
+  { A nested static-array element reports Size=0; its storage size strides
+    a multi-dimensional subscript correctly }
+  ElemSize := TypeStorageSize(ElemTypeInfo);
+  if ElemSize = 0 then ElemSize := 1;
+
+  Loc.Name := Arr.Name + '[' + IntToStr(Index) + ']';
+  Loc.TypeID := TypeInfo.ElementTypeID;
+  Loc.Address := ElemBase + UInt64(Index - LowBound) * ElemSize;
+  Result := True;
+end;
+
 function TTypeSystem.EvaluateVariable(const VarName: String): TVariableValue;
 var
   VarInfo: TVariableInfo;
@@ -2424,84 +2839,7 @@ begin
 
   Result.TypeName := TypeInfo.Name;
 
-  ComputedVarInfo := VarInfo;
-  if (VarInfo.LocationExpr = 1) then { RBP-relative (current frame) }
-  begin
-    RBP := GetEffectiveRBP();
-    if RBP <> 0 then
-    begin
-      ComputedVarInfo.Address := RBP + VarInfo.LocationData;
-      if gVerbose then
-        WriteLn(StdErr, '[DEBUG] Computed address for ', VarInfo.Name, ': RBP=$',
-                IntToHex(RBP, 16), ' + ', VarInfo.LocationData, ' = $',
-                IntToHex(ComputedVarInfo.Address, 16));
-    end;
-  end
-  else if (VarInfo.LocationExpr = 2) then { Parent frame RBP-relative (nested procedure) }
-  begin
-    RBP := GetEffectiveRBP();
-    if RBP <> 0 then
-    begin
-      { Follow the saved RBP chain: the saved RBP at [RBP+0] is the caller's RBP }
-      PtrSize := FDebugInfoReader.GetPointerSize();
-      if ReadPointerValue(FProcessController, RBP, PtrSize, ParentRBP) then
-      begin
-        ComputedVarInfo.Address := ParentRBP + VarInfo.LocationData;
-        if gVerbose then
-          WriteLn(StdErr, '[DEBUG] Computed parent frame address for ', VarInfo.Name,
-                  ': ParentRBP=$', IntToHex(ParentRBP, 16), ' + ', VarInfo.LocationData,
-                  ' = $', IntToHex(ComputedVarInfo.Address, 16));
-      end;
-    end;
-  end
-  else if (VarInfo.LocationExpr = 3) then { RBP-relative indirect }
-  begin
-    { The frame slot holds the ADDRESS of the value: read the pointer at
-      RBP+offset and use it as the variable's base.  Emitted for var/out
-      parameters, by-reference aggregates and captured outer locals. }
-    RBP := GetEffectiveRBP();
-    if RBP <> 0 then
-    begin
-      PtrSize := FDebugInfoReader.GetPointerSize();
-      if ReadPointerValue(FProcessController,
-           RBP + UInt64(Int64(VarInfo.LocationData)), PtrSize, ParentRBP) then
-      begin
-        ComputedVarInfo.Address := ParentRBP;
-        if gVerbose then
-          WriteLn(StdErr, '[DEBUG] Computed indirect address for ', VarInfo.Name,
-                  ': *(RBP+', VarInfo.LocationData, ') = $',
-                  IntToHex(ComputedVarInfo.Address, 16));
-      end;
-    end;
-  end
-  else if (VarInfo.LocationExpr = 4) then { TLS-relative (thread-local variable) }
-  begin
-    ParentRBP := FProcessController.GetTLSBase();
-    if ParentRBP <> 0 then
-    begin
-      ComputedVarInfo.Address := ParentRBP + UInt64(Int64(VarInfo.LocationData));
-      if gVerbose then
-        WriteLn(StdErr, '[DEBUG] Computed TLS address for ', VarInfo.Name,
-                ': TLSBase=$', IntToHex(ParentRBP, 16), ' + ', VarInfo.LocationData,
-                ' = $', IntToHex(ComputedVarInfo.Address, 16));
-    end;
-  end
-  else if (VarInfo.LocationExpr = 5) then { open-array parameter }
-  begin
-    { The data-pointer slot is at RBP+LocationData (resolved like =1).  The
-      element count comes from the companion '_high' slot at RBP+CompanionData,
-      whose absolute address is stashed for TOpenArrayEvaluator. }
-    RBP := GetEffectiveRBP();
-    if RBP <> 0 then
-    begin
-      ComputedVarInfo.Address := RBP + VarInfo.LocationData;
-      ComputedVarInfo.CompanionAddr := RBP + UInt64(Int64(VarInfo.CompanionData));
-      if gVerbose then
-        WriteLn(StdErr, '[DEBUG] Computed open-array for ', VarInfo.Name,
-                ': data=$', IntToHex(ComputedVarInfo.Address, 16),
-                ' high-slot=$', IntToHex(ComputedVarInfo.CompanionAddr, 16));
-    end;
-  end;
+  ComputedVarInfo := ResolveLocation(VarInfo);
 
   Result.Address := ComputedVarInfo.Address;
 

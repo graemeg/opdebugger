@@ -67,3 +67,11 @@ PROPS_SOURCE="$PROJECT_ROOT/tests/integration-blaise/test_48_virtual_property_ge
     --backend native --debug-opdf "${TARGET_ARGS[@]}" --unit-path "$STDLIB_UNITS" > "$WORK/compile-props.log" 2>&1 \
     || { cat "$WORK/compile-props.log"; exit 1; }
 python3 -I "$SCRIPT_DIR/dap_property_test.py" "$ADAPTER" "$(there "$WORK/test_48_virtual_property_getter$EXE_SUFFIX")" "$(there "$PROPS_SOURCE")"
+
+# A watch expression may follow an array index with a field access or a
+# further index, and a field access with an index.
+INDEX_SOURCE="$PROJECT_ROOT/tests/integration-blaise/test_49_index_then_field.pas"
+"$BLAISE" --source "$INDEX_SOURCE" --output "$WORK/test_49_index_then_field" \
+    --backend native --debug-opdf "${TARGET_ARGS[@]}" --unit-path "$STDLIB_UNITS" > "$WORK/compile-index.log" 2>&1 \
+    || { cat "$WORK/compile-index.log"; exit 1; }
+python3 -I "$SCRIPT_DIR/dap_index_test.py" "$ADAPTER" "$(there "$WORK/test_49_index_then_field$EXE_SUFFIX")" "$(there "$INDEX_SOURCE")"

@@ -257,35 +257,33 @@ end;
 
 { Parse "VarName[N..M]" slice notation from a print expression.
   Returns True and fills VarName, LowIdx, HighIdx if the pattern is found. }
+{ A slice: VarName[N..M] with the range ending the expression, where
+  VarName is a variable or a dotted field path.  Anything else, a single
+  index or an index followed by more (Recs[0].a, Grid[1][2]), is an
+  expression for the evaluator. }
 function TryParseSlice(const Expr: String; out VarName: String;
                        out LowIdx, HighIdx: Int64): Boolean;
 var
   BracketOpen, BracketClose, DotDotPos: Int;
-  IndexStr: String;
+  Trimmed, IndexStr: String;
 begin
   Result := False;
-  BracketOpen  := Pos('[', Expr);
-  BracketClose := Pos(']', Expr);
-  if (BracketOpen < 0) or (BracketClose < 0) or (BracketClose < BracketOpen) then
+  Trimmed := Trim(Expr);
+  BracketOpen  := Pos('[', Trimmed);
+  BracketClose := Pos(']', Trimmed);
+  if (BracketOpen < 0) or (BracketClose <> Length(Trimmed) - 1) then
     Exit;
 
-  IndexStr := Copy(Expr, BracketOpen + 1, BracketClose - BracketOpen - 1);
-
-  VarName := Copy(Expr, 0, BracketOpen);
-  if VarName = '' then Exit;
-
+  IndexStr := Copy(Trimmed, BracketOpen + 1, BracketClose - BracketOpen - 1);
   DotDotPos := Pos('..', IndexStr);
   if DotDotPos < 0 then
-  begin
-    { Single index: VarName[N] → treat as VarName[N..N] }
-    if not TryStrToInt64(Trim(IndexStr), LowIdx) then Exit;
-    HighIdx := LowIdx;
-  end
-  else
-  begin
-    if not TryStrToInt64(Trim(Copy(IndexStr, 0, DotDotPos)), LowIdx) then Exit;
-    if not TryStrToInt64(Trim(Copy(IndexStr, DotDotPos + 2, Length(IndexStr))), HighIdx) then Exit;
-  end;
+    Exit;
+
+  VarName := Copy(Trimmed, 0, BracketOpen);
+  if VarName = '' then Exit;
+
+  if not TryStrToInt64(Trim(Copy(IndexStr, 0, DotDotPos)), LowIdx) then Exit;
+  if not TryStrToInt64(Trim(Copy(IndexStr, DotDotPos + 2, Length(IndexStr))), HighIdx) then Exit;
 
   Result := True;
 end;

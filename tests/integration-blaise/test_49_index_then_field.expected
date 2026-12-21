@@ -1,0 +1,14 @@
+Recs[0] = TMyRec { a: 12, b: 100 }
+Recs[0].a = 12
+Recs[0].b = 100
+Recs[1].a = 34
+Recs[Idx].b = 200
+Holder.Nums[1] = 8
+Holder.Items[1].a = 56
+Holder.Items[1].b = 300
+Grid[1][1] = 5
+Grid[0][2] = 3
+Nodes[1].Value = 42
+Nodes[1].Tag.b = 77
+Recs[0] = TMyRec { a: 12, b: 100 }
+Recs[1] = TMyRec { a: 34, b: 200 }
