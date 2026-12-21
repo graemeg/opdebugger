@@ -2095,7 +2095,7 @@ end;
 
 procedure TOPDFReaderAdapter.SetSlide(ASlide: UInt64);
 var
-  I: Int;
+  I, J: Int;
   PLine: PLineInfo;
   PScope: PFunctionScope;
   PVar: PVariableInfo;
@@ -2153,13 +2153,21 @@ begin
     if FRuntimeHelperSet[HK] then
       FRuntimeHelperAddr[HK] := FRuntimeHelperAddr[HK] + Delta;
 
-  { Adjust class VMT addresses (virtual getter dispatch reads them) }
+  { Adjust class VMT addresses (virtual getter dispatch reads them) and
+    class variable addresses (recClassVar) }
   for I := 0 to FTypes.Count - 1 do
   begin
     PType := FTypes.GetItem(I);
     if (PType <> nil) and (PType^.Category = tcClass) and
-       (PType^.ClassInfo <> nil) and (PType^.ClassInfo^.VMTAddress <> 0) then
-      PType^.ClassInfo^.VMTAddress := PType^.ClassInfo^.VMTAddress + Delta;
+       (PType^.ClassInfo <> nil) then
+    begin
+      if PType^.ClassInfo^.VMTAddress <> 0 then
+        PType^.ClassInfo^.VMTAddress := PType^.ClassInfo^.VMTAddress + Delta;
+      for J := 0 to High(PType^.ClassInfo^.ClassVars) do
+        if PType^.ClassInfo^.ClassVars[J].Address <> 0 then
+          PType^.ClassInfo^.ClassVars[J].Address :=
+            PType^.ClassInfo^.ClassVars[J].Address + Delta;
+    end;
   end;
 end;
 

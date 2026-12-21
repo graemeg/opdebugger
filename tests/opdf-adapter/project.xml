@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project>
+  <name>opdf-adapter-tests</name>
+  <author>Graeme Geldenhuys</author>
+  <license>BSD-3-Clause</license>
+  <description>Unit tests for TOPDFReaderAdapter: the ASLR slide applied to the addresses it loads</description>
+
+  <build>
+    <packaging>application</packaging>
+    <mainSource>test_opdf_adapter.pas</mainSource>
+    <executableName>test_opdf_adapter</executableName>
+  </build>
+
+  <moduleDependencies>
+    <module>../../opdf-lib</module>
+    <module>../../pdr-core</module>
+    <module>../../pdr-adapters</module>
+  </moduleDependencies>
+</project>
