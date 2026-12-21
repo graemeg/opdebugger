@@ -2596,6 +2596,18 @@ begin
     Exit;
   end;
 
+  { A [Weak] slot: inspect the class or interface its box names.  The
+    values below come through EvaluateExpression, which reads the box. }
+  if TypeInfo.Category = tcWeakRef then
+  begin
+    AddLine('[INSPECT] ' + Expr + ': ' + TypeInfo.Name + ' (weak reference)');
+    if not FDebugInfoReader.FindType(TypeInfo.PointerTo, TypeInfo) then
+    begin
+      AddLine('[INSPECT] Error: type not found for: ' + Expr);
+      Exit;
+    end;
+  end;
+
   case TypeInfo.Category of
 
     tcRecord:

@@ -158,6 +158,7 @@ type
     function ReadUnicodeString(out Def: TDefUnicodeString; out Name: String): Boolean;
     function ReadUtf8String(out Def: TDefUtf8String; out Name: String): Boolean;
     function ReadPointer(out Def: TDefPointer; out Name: String): Boolean;
+    function ReadWeakRef(out Def: TDefWeakRef; out Name: String): Boolean;
     function ReadArray(out Def: TDefArray; out Name: String): Boolean;
     function ReadLineInfo(out Def: TDefLineInfo; out FileName: String): Boolean;
     function ReadFunctionScope(out Def: TDefFunctionScope; out FunctionName: String): Boolean;
@@ -1063,6 +1064,25 @@ begin
   Result := False;
 
   if FStream.Position() + SizeOf(TDefPointer) > FStream.Size() then
+    Exit;
+
+  FStream.Read(@Def, SizeOf(Def));
+
+  if FStream.Position() + Def.NameLen > FStream.Size() then
+    Exit;
+
+  SetLength(Name, Def.NameLen);
+  if Def.NameLen > 0 then
+    FStream.Read(Pointer(Name), Def.NameLen);
+
+  Result := True;
+end;
+
+function TOPDFReader.ReadWeakRef(out Def: TDefWeakRef; out Name: String): Boolean;
+begin
+  Result := False;
+
+  if FStream.Position() + SizeOf(TDefWeakRef) > FStream.Size() then
     Exit;
 
   FStream.Read(@Def, SizeOf(Def));

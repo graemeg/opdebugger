@@ -221,7 +221,8 @@ TOPDFRecordType = (
   recClassConst    = 22,  // Class constant (embedded value)
   recUtf8Str       = 23,  // UTF-8 string (Blaise-specific)
   recUnwindInfo    = 24,  // Per-function unwind rules for stack walking
-  recRuntimeHelper = 25   // RTL entry point the debugger may inject
+  recRuntimeHelper = 25,  // RTL entry point the debugger may inject
+  recWeakRef       = 26   // [Weak] reference: the slot holds a weak box
 );
 ----
 
@@ -365,6 +366,35 @@ end;
 ----
 
 `TargetTypeID = 0` indicates an untyped or void pointer. The debugger may attempt to dereference typed pointers to display the target value.
+
+=== Weak Reference Type (recWeakRef = 26)
+
+The type of a `[Weak]` slot: a class field, record field, global, local or class variable declared `[Weak]`, whose type is a class or an interface.  Such a slot does not hold the instance.  It holds the address of a weak box, or nil when nothing was assigned; the runtime empties the box when the instance is destroyed.
+
+[source,pascal]
+----
+TDefWeakRef = packed record
+  TypeID: TTypeID;        // 4 bytes — ID of this weak-reference type
+  TargetTypeID: TTypeID;  // 4 bytes — ID of the class or interface referred to
+  NameLen: TNameLen;      // 2 bytes
+  // Followed by: Name (NameLen bytes)
+end;
+// Fixed part: 10 bytes
+----
+
+The weak box begins with the fields a strong slot of the target type holds:
+
+[cols="1,1,4",options="header"]
+|===
+|Offset |Size |Content
+
+|0 |pointer |The instance, or nil once it has been destroyed
+|pointer size |pointer |The interface table, when `TargetTypeID` names an interface
+|===
+
+The box's remaining fields belong to the runtime and are not part of this contract.  A reader therefore reads the pointer stored in the slot: nil means the reference is nil; otherwise it reads the target type at the box's address, exactly as it would read a strong slot of that type, and a nil instance there also means nil.
+
+A slot of this type is pointer-sized.  `Name` is for display (Blaise writes `[Weak] TNode`).  A producer emits one `recWeakRef` per target type, and every `[Weak]` slot of that target refers to it; a strong slot of the same class keeps the class's own TypeID.  A reader that predates this record skips it by `RecSize`, and then finds no type for the slots that refer to it.
 
 === Array Type (recArray = 7)
 
@@ -1143,6 +1173,12 @@ PDB). Motivated by 3.4x type duplication observed in 93-unit project.
 |Format version 2: the header `Version` field is bumped on layout changes,
 and readers refuse other versions with a message naming both. Version 2
 widens `LocationData`, `CompanionData` and `ValueLen` to 4 bytes.
+
+|0.6.0
+|2026-12-21
+|Add recWeakRef (26), the type of a `[Weak]` slot, which holds a weak box
+rather than the instance (Blaise from commit `d7918604`).  A new record
+type readers skip, so the format version stays 2.
 |===
 
 == Appendices

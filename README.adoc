@@ -74,7 +74,7 @@ Each suite compiles its test programs, drives the debugger with a command script
 |===
 |Suite |Covers
 
-|`tests/integration-blaise` |40 programs compiled by Blaise: the main suite, run on every supported platform
+|`tests/integration-blaise` |41 programs compiled by Blaise: the main suite, run on every supported platform
 |`tests/integration` |41 programs compiled by an OPDF-capable FPC (`-gO`), Linux x86_64
 |`tests/dap-integration` |`pdr-dap` over the Debug Adapter Protocol
 |`tests/macos-adapter` |the macOS Mach adapter

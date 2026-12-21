@@ -1,0 +1,15 @@
+run
+break test_47_weak_refs.pas:53
+continue
+print Root.Child.Parent.Name
+print Root.Child.Parent.Child.Name
+print Root.Parent
+print GWeak.Name
+print GLink.Target.Name
+print LWeak.Name
+print Strong.Name
+print GGone
+print Root.Child.Greeter
+print LWeak
+inspect GWeak
+quit

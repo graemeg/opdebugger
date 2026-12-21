@@ -97,7 +97,8 @@ type
     tcClass,          // Class type
     tcEnum,           // Enumeration type
     tcInterface,      // Interface type (COM/CORBA)
-    tcSet             // Set type (bitfield over ordinal/enum base)
+    tcSet,            // Set type (bitfield over ordinal/enum base)
+    tcWeakRef         // [Weak] slot: holds a weak box naming a PointerTo value
   );
 
   TDebuggerField = record
@@ -204,7 +205,8 @@ type
     // Utf8String: capacity offset (not present in recAnsiStr)
     StrCapacityOffset: Int16;
     // Pointer-specific
-    PointerTo: TTypeID; // For pointers: the type ID of the pointed-to type
+    PointerTo: TTypeID; // For pointers: the type ID of the pointed-to type;
+                        // for a weak reference: the class or interface
     // Class-specific
     ClassInfo: PDebuggerClass; // For classes: pointer to detailed class info
     // Array-specific

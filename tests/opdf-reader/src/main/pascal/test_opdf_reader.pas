@@ -263,6 +263,7 @@ begin
   CheckSize('TUnwindRule', SizeOf(TUnwindRule), 7);
   CheckSize('TDefUnwindInfo', SizeOf(TDefUnwindInfo), 18);
   CheckSize('TDefRuntimeHelper', SizeOf(TDefRuntimeHelper), 9);
+  CheckSize('TDefWeakRef', SizeOf(TDefWeakRef), 10);
 end;
 
 procedure TestDemangler;

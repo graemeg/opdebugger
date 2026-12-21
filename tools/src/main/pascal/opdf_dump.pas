@@ -23,7 +23,7 @@ uses
 
 const
   OPDF_DUMP_VERSION = {$EMBEDSTR '../../../target/version.inc'};
-  MAX_REC_TYPE = 25;
+  MAX_REC_TYPE = 26;
 
 type
   TRecordCounts = array[0..MAX_REC_TYPE] of UInt32;
@@ -93,6 +93,7 @@ begin
   if LName = 'utf8string' then Exit(23);
   if LName = 'unwindinfo' then Exit(24);
   if LName = 'runtimehelper' then Exit(25);
+  if LName = 'weakref' then Exit(26);
   Result := -1;
 end;
 
@@ -101,7 +102,7 @@ begin
   Result := RecType in [Ord(recPrimitive), Ord(recShortStr), Ord(recAnsiStr),
                         Ord(recUnicodeStr), Ord(recPointer), Ord(recArray),
                         Ord(recRecord), Ord(recClass), Ord(recInterface),
-                        Ord(recEnum), Ord(recSet)];
+                        Ord(recEnum), Ord(recSet), Ord(recWeakRef)];
 end;
 
 { ---- Record dumpers (verbose mode) ---- }
@@ -180,6 +181,17 @@ end;
 procedure DumpPointer(Stream: TMemoryInputStream);
 var
   Def: TDefPointer;
+  Name: String;
+begin
+  Stream.Read(@Def, SizeOf(Def));
+  Name := ReadString(Stream, Def.NameLen);
+  WriteLn(Format('    TypeID=%d TargetTypeID=%d Name="%s"',
+    [Def.TypeID, Def.TargetTypeID, Name]));
+end;
+
+procedure DumpWeakRef(Stream: TMemoryInputStream);
+var
+  Def: TDefWeakRef;
   Name: String;
 begin
   Stream.Read(@Def, SizeOf(Def));
@@ -696,6 +708,7 @@ begin
           recClassConst:    DumpClassConst(Stream);
           recUnwindInfo:    DumpUnwindInfo(Stream);
           recRuntimeHelper: DumpRuntimeHelper(Stream);
+          recWeakRef:       DumpWeakRef(Stream);
         else
           { Unknown record type — skip }
         end;
@@ -781,7 +794,7 @@ begin
   WriteLn('  Method, LocalVar, Parameter, LineInfo, FunctionScope,');
   WriteLn('  Interface, Enum, Set, UnitDirectory, Constant,');
   WriteLn('  ClassVar, ClassConst, Utf8String, UnwindInfo,');
-  WriteLn('  RuntimeHelper');
+  WriteLn('  RuntimeHelper, WeakRef');
 end;
 
 procedure ParseArgs;

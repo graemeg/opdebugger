@@ -656,6 +656,7 @@ var
   DefLocalVar: TDefLocalVar;
   DefClass: TDefClass;
   DefPointer: TDefPointer;
+  DefWeakRef: TDefWeakRef;
   DefRecord: TDefRecord;
   DefEnum: TDefEnum;
   DefSet: TDefSet;
@@ -1116,6 +1117,30 @@ begin
               PType^.Category := tcPointer;
               PType^.MaxLength := 0;
               PType^.PointerTo := DefPointer.TargetTypeID;
+
+              FTypes.Add(GlobalTypeID, PType);
+            end;
+          end;
+        end;
+
+      recWeakRef:
+        begin
+          { A [Weak] slot: pointer-sized, holding a weak box whose first word
+            is the instance (and, for an interface, whose second word is the
+            interface table).  The type system reads through the box. }
+          if FReader.ReadWeakRef(DefWeakRef, TypeName) then
+          begin
+            Resolution := ResolveTypeCollision(DefWeakRef.TypeID, TypeName, GlobalTypeID);
+            if Resolution <> TR_DUPLICATE then
+            begin
+              New(PType);
+              PType^.TypeID := GlobalTypeID;
+              PType^.Name := TypeName;
+              PType^.Size := FHeader.PointerSize;
+              PType^.IsSigned := False;
+              PType^.Category := tcWeakRef;
+              PType^.MaxLength := 0;
+              PType^.PointerTo := DefWeakRef.TargetTypeID;
 
               FTypes.Add(GlobalTypeID, PType);
             end;

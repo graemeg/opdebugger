@@ -1,0 +1,14 @@
+Root.Child.Parent.Name = 'root'
+Root.Child.Parent.Child.Name = 'child'
+Root.Parent = nil
+GWeak.Name = 'root'
+GLink.Target.Name = 'child'
+LWeak.Name = 'child'
+Strong.Name = 'child'
+GGone = nil
+Root.Child.Greeter = 'IGreeter(<ptr>)'
+LWeak = TNode(@$0000000000000000) { Name: 'child', Child: nil, Parent: TNode(@$0000000000000000) { Name: 'root', Child: TNode(@$0000000000000000) { Name: ..., Child: ..., Parent: ..., Greeter: ... }, Parent: nil, Greeter: nil }, Greeter: IGreeter(<ptr>) }
+Name = 'root'     [Utf8String, offset +8]
+Child = 'TNode(@$0000000000000000) { Name: 'child', Child: nil, Parent: TNode(@$0000000000000000) { Name: 'root', Child: TNode(@$0000000000000000) { Name: ..., Child: ..., Parent: ..., Greeter: ... }, Parent: nil, Greeter: nil }, Greeter: IGreeter(<ptr>) }'     [TNode, offset +16]
+Parent = nil     [[Weak] TNode, offset +24]
+Greeter = nil     [[Weak] IGreeter, offset +32]

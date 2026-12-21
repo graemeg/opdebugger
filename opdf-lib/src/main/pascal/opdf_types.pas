@@ -103,7 +103,8 @@ type
     recClassConst    = 22, // Class constant — owner class TypeID + embedded value
     recUtf8Str       = 23, // UTF-8 string — data-pointer layout, no code-page or element-size fields
     recUnwindInfo    = 24, // Per-function unwind rules for stack walking without frame pointers
-    recRuntimeHelper = 25  // RTL entry point the debugger may inject (e.g. string release)
+    recRuntimeHelper = 25, // RTL entry point the debugger may inject (e.g. string release)
+    recWeakRef       = 26  // [Weak] reference: the slot holds a weak box naming the target
   );
 
   { Runtime-helper kind — identifies which RTL entry point a recRuntimeHelper
@@ -224,6 +225,19 @@ type
   TDefPointer = packed record
     TypeID: TTypeID;        // 4 bytes (ID of this pointer type)
     TargetTypeID: TTypeID;  // 4 bytes (type being pointed to)
+    NameLen: TNameLen;      // 2 bytes
+    // Followed by Name (NameLen bytes)
+  end;
+
+  { Weak Reference Definition (recWeakRef = 26)
+    The type of a [Weak] slot.  The slot holds the address of a weak box, or
+    nil.  The box's first word is the instance, nil once the instance has
+    been destroyed; for an interface target the second word is the interface
+    table.  The box therefore reads as a strong value of the target type.
+    Laid out as TDefPointer. }
+  TDefWeakRef = packed record
+    TypeID: TTypeID;        // 4 bytes (ID of this weak-reference type)
+    TargetTypeID: TTypeID;  // 4 bytes (the class or interface referred to)
     NameLen: TNameLen;      // 2 bytes
     // Followed by Name (NameLen bytes)
   end;
@@ -551,6 +565,7 @@ begin
     recClassConst:    Result := 'ClassConst';
     recUnwindInfo:    Result := 'UnwindInfo';
     recRuntimeHelper: Result := 'RuntimeHelper';
+    recWeakRef:       Result := 'WeakRef';
     else              Result := 'Unknown';
   end;
 end;

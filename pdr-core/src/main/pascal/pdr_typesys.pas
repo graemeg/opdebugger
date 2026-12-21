@@ -170,6 +170,17 @@ type
       OPDF, and injects release(Ptr).  A no-op when the binary carries no
       matching recRuntimeHelper. }
     procedure ReleaseInjectedTransient(Category: TTypeCategory; Ptr: UInt64);
+
+    { Look through a [Weak] slot.  When ATypeInfo is a tcWeakRef, read the
+      weak box the slot at AVarInfo.Address holds: an empty slot sets AIsNil;
+      otherwise AVarInfo and ATypeInfo become the target type at the box's
+      address, which holds the instance (and, for an interface, its
+      interface table) as a strong slot of that type would.  A box whose
+      instance has been destroyed holds nil, which the target's evaluator
+      shows as nil.  Any other type is left as it is.  False when the slot or
+      the target type cannot be read. }
+    function UnwrapWeak(var AVarInfo: TVariableInfo; var ATypeInfo: TTypeInfo;
+      out AIsNil: Boolean): Boolean;
   public
     constructor Create(AProcessController: IProcessController; ADebugInfoReader: IDebugInfoReader);
     destructor Destroy; override;
@@ -1657,6 +1668,7 @@ end;
 
 function TTypeSystem.ResolveFieldAccess(const BaseName, FieldPath: String): TVariableValue;
 var
+  WeakNil: Boolean;
   VarInfo: TVariableInfo;
   TypeInfo: TTypeInfo;
   RIP: UInt64;
@@ -1781,6 +1793,19 @@ begin
       RemainingPath := '';
     end;
 
+    { Through a [Weak] slot: its box names the instance }
+    if not UnwrapWeak(VarInfo, TypeInfo, WeakNil) then
+    begin
+      Result.Value := '<error: failed to read weak reference>';
+      Exit;
+    end;
+    if WeakNil then
+    begin
+      Result.Value := 'nil';
+      Result.IsValid := True;
+      Exit;
+    end;
+
     if (TypeInfo.Category = tcClass) and (TypeInfo.ClassInfo <> nil) then
     begin
       PtrSize := FDebugInfoReader.GetPointerSize();
@@ -1873,6 +1898,7 @@ end;
 function TTypeSystem.ResolveFieldAddress(const BaseName, FieldPath: String;
   out FieldInfo: TVariableInfo; out ErrorMsg: String): Boolean;
 var
+  WeakNil: Boolean;
   VarInfo: TVariableInfo;
   TypeInfo: TTypeInfo;
   RIP: UInt64;
@@ -1961,6 +1987,18 @@ begin
     begin
       FieldName := RemainingPath;
       RemainingPath := '';
+    end;
+
+    { Through a [Weak] slot: its box names the instance }
+    if not UnwrapWeak(VarInfo, TypeInfo, WeakNil) then
+    begin
+      ErrorMsg := 'Failed to read weak reference for: ' + BaseName;
+      Exit;
+    end;
+    if WeakNil then
+    begin
+      ErrorMsg := BaseName + ' is nil';
+      Exit;
     end;
 
     if (TypeInfo.Category = tcClass) and (TypeInfo.ClassInfo <> nil) then
@@ -2132,8 +2170,40 @@ begin
   Result := EvaluateVariableInfo(VarInfo);
 end;
 
+function TTypeSystem.UnwrapWeak(var AVarInfo: TVariableInfo;
+  var ATypeInfo: TTypeInfo; out AIsNil: Boolean): Boolean;
+var
+  Box: UInt64;
+  PtrSize: Byte;
+  Target: TTypeInfo;
+begin
+  AIsNil := False;
+  Result := True;
+  if ATypeInfo.Category <> tcWeakRef then
+    Exit;
+  Result := False;
+  PtrSize := FDebugInfoReader.GetPointerSize();
+  if PtrSize = 0 then PtrSize := 8;
+  if not ReadPointerValue(FProcessController, AVarInfo.Address, PtrSize, Box) then
+    Exit;
+  if Box = 0 then
+  begin
+    AIsNil := True;
+    Exit(True);
+  end;
+  if not FDebugInfoReader.FindType(ATypeInfo.PointerTo, Target) then
+    Exit;
+  AVarInfo.Address := Box;
+  AVarInfo.LocationExpr := 0;
+  AVarInfo.LocationData := 0;
+  AVarInfo.TypeID := ATypeInfo.PointerTo;
+  ATypeInfo := Target;
+  Result := True;
+end;
+
 function TTypeSystem.EvaluateVariableInfo(const VarInfo: TVariableInfo): TVariableValue;
 var
+  WeakNil: Boolean;
   TypeInfo: TTypeInfo;
   I: Int;
   Evaluator: ITypeEvaluator;
@@ -2246,6 +2316,20 @@ begin
   end;
 
   Result.Address := ComputedVarInfo.Address;
+
+  { A [Weak] slot shows the value its box names }
+  if not UnwrapWeak(ComputedVarInfo, TypeInfo, WeakNil) then
+  begin
+    Result.Value := '<error: failed to read weak reference>';
+    Exit;
+  end;
+  if WeakNil then
+  begin
+    Result.Value := 'nil';
+    Result.IsValid := True;
+    Exit;
+  end;
+  Result.TypeName := TypeInfo.Name;
 
   // Find appropriate evaluator
   for I := 0 to FEvaluators.Count - 1 do
